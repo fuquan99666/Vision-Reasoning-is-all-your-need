@@ -1,0 +1,22 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+.venv/
+env/
+
+# Large artifacts are never committed.
+data/*
+!data/README.md
+models/*
+!models/README.md
+results/*
+!results/.gitkeep
+logs/
+
+# Generated result streams
+*.jsonl
+*.log

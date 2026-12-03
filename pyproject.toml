@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "visualswap"
+version = "0.1.0"
+description = "Inference-time VisualSwap protocol and attention interventions for VLMs"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Research use only" }
+authors = [{ name = "VisualSwap reproduction" }]
+dependencies = []
+
+[project.optional-dependencies]
+core = [
+  "numpy>=1.26",
+  "pandas>=2.0",
+  "pyarrow>=14",
+  "Pillow>=10",
+  "scipy>=1.11",
+]
+# Exact versions used for the reported experiments; see requirements.txt.
+gpu = [
+  "torch==2.8.0",
+  "torchvision==0.23.0",
+  "vllm==0.11.0",
+  "transformers==4.57.1",
+  "tokenizers==0.22.2",
+  "accelerate==1.15.0",
+  "qwen-vl-utils==0.0.14",
+]
+
+[project.scripts]
+visualswap = "visualswap.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

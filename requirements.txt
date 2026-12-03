@@ -1,0 +1,27 @@
+# Pinned environment of the reported experiments (Python 3.11 + CUDA 12.8, H200).
+# Install PyTorch first for the CUDA 12.8 wheels:
+#   pip install torch==2.8.0 torchvision==0.23.0 --index-url https://download.pytorch.org/whl/cu128
+torch==2.8.0
+torchvision==0.23.0
+torchaudio==2.8.0
+
+vllm==0.11.0
+transformers==4.57.1
+tokenizers==0.22.2
+accelerate==1.15.0
+safetensors==0.8.0
+qwen-vl-utils==0.0.14
+
+# Data / image I/O
+numpy==2.2.6
+pandas==3.1.0
+pyarrow==26.0.0
+Pillow==13.0.0
+scipy==1.17.1
+tqdm==4.70.1
+einops==0.8.2
+
+# Download helpers
+huggingface_hub==0.36.2
+hf_transfer==0.1.9
+modelscope==1.40.2
