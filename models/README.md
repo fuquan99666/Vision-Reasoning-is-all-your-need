@@ -10,7 +10,7 @@ models/
 ```
 
 Qwen3-VL token ids, trace layers and the thinking marker are `ModelConfig`
-fields in `src/visualswap/config.py`; `src/visualswap/backends/spec.py` resolves
+fields in `src/vreason/config.py`; `src/vreason/core/models/spec.py` resolves
 them into `ctx.spec`, which every method reads.
 
 ## Download
@@ -36,11 +36,11 @@ To use a different checkpoint, pass `--model /absolute/path` and override the
 matching `model.*` options:
 
 ```bash
-python -m visualswap run visualswap --model /data/Qwen3-VL-8B-Instruct \
+python -m vreason run visualswap --model /data/Qwen3-VL-8B-Instruct \
   --output results/my_run \
   --set model.image_token_id=151655 model.trace_layers=[18,19,20,21]
 ```
 
 `models/*` is gitignored; weights are never committed. If the model tree lives
-elsewhere, point `VISUALSWAP_ROOT` at a directory containing `models/`, `data/`
+elsewhere, point `VREASON_ROOT` at a directory containing `models/`, `data/`
 and `results/`.

@@ -1,18 +1,19 @@
 import pytest
 
-from visualswap.analysis import ANALYSIS_MODULES, get_analysis
-from visualswap.analysis import available as available_analyses
-from visualswap.cli import main
-from visualswap.config import (
+from vreason.cli import main
+from vreason.config import (
     ConfigError,
     SummaryConfig,
+    config_section_names,
     load_experiment_config,
     load_summary_config,
     parse_overrides,
 )
-from visualswap.methods import METHOD_MODULES, get_method
-from visualswap.methods import available as available_methods
-from visualswap.utils.registry import Registry
+from vreason.core.registry import Registry
+from vreason.methods import METHOD_MODULES, get_method
+from vreason.methods import available as available_methods
+from vreason.plugins import ANALYSIS_MODULES, get_analysis
+from vreason.plugins import available as available_analyses
 
 
 def test_parse_overrides_builds_dotted_mapping():
@@ -43,6 +44,21 @@ def test_experiment_config_defaults():
 def test_experiment_config_rejects_unknown_key():
     with pytest.raises(ConfigError, match="unknown option"):
         load_experiment_config(overrides={"generation": {"nope": 1}})
+
+
+def test_plugin_sections_are_registered_and_typed():
+    assert {"protocol", "attention_floor", "reimage"} <= set(config_section_names())
+    cfg = load_experiment_config(
+        overrides={"protocol": {"stages": [1, 3]}, "reimage": {"max_ok": 2}}
+    )
+    assert cfg.protocol.stages == (1, 3)
+    assert cfg.reimage.max_ok == 2
+    assert cfg.sections["protocol"] is cfg.protocol
+
+
+def test_experiment_config_rejects_unknown_section():
+    with pytest.raises(ConfigError, match="unknown option.*mystery"):
+        load_experiment_config(overrides={"mystery": {"x": 1}})
 
 
 def test_experiment_config_rejects_wrong_type():

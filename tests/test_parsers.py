@@ -1,4 +1,4 @@
-from visualswap.scoring.parsers import (
+from vreason.plugins.visualswap.parsers import (
     extract_final_letter,
     extract_final_number,
     extract_number,

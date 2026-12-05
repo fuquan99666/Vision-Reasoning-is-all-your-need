@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from visualswap.analysis import get_analysis
-from visualswap.config import SummaryConfig
+from vreason.config import SummaryConfig
+from vreason.plugins import get_analysis
 
 
 def write_jsonl(path: Path, rows) -> Path:

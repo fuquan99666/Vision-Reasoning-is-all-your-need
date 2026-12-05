@@ -1,5 +1,5 @@
 
-from visualswap.scoring.visualswap import (
+from vreason.plugins.visualswap.scoring import (
     gold_rhs_number,
     is_var_equation,
     score_expr,
