@@ -1,6 +1,6 @@
 # Data
 
-No dataset files are committed. `VISUALSWAP_ROOT` (default: the repository
+No dataset files are committed. `VREASON_ROOT` (default: the repository
 root) controls where this tree is looked up.
 
 Expected layout:
@@ -13,7 +13,7 @@ data/
 
 Subsets under `visualswap/`: `MathVista_MINI`, `MathVerse_MINI`,
 `MathVision`, `MMMU_Pro_10c_COT` (see `VS_SUBSETS` in
-`src/visualswap/data/visualswap.py`).
+`src/vreason/plugins/visualswap/dataset.py`).
 
 ## Download
 
@@ -72,5 +72,5 @@ data/visualswap_orig/MathVista_MINI.tsv
 ## Relocating artifacts
 
 `data/*` is gitignored. If the data lives outside this repository, point
-`VISUALSWAP_ROOT` at a directory that contains `data/`, `models/` and
+`VREASON_ROOT` at a directory that contains `data/`, `models/` and
 `results/` with the layout above.

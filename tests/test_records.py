@@ -3,13 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from visualswap.data.records import (
-    RecordValidationError,
-    StageRecord,
-    load_records,
-    load_stage_records,
-    select_samples,
-)
+from vreason.core.records import RecordValidationError, StageRecord, load_records
+from vreason.plugins.visualswap.records import load_stage_records, select_samples
 
 
 def write_jsonl(path: Path, rows) -> Path:

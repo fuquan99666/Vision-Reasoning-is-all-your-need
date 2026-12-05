@@ -3,13 +3,13 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "visualswap"
-version = "0.1.0"
-description = "Inference-time VisualSwap protocol and attention interventions for VLMs"
+name = "vreason"
+version = "0.2.0"
+description = "Vision-language inference framework with pluggable inference-time methods"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Research use only" }
-authors = [{ name = "VisualSwap reproduction" }]
+authors = [{ name = "Vision Reasoning" }]
 dependencies = []
 
 [project.optional-dependencies]
@@ -32,7 +32,7 @@ gpu = [
 ]
 
 [project.scripts]
-visualswap = "visualswap.cli:main"
+vreason = "vreason.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -1,16 +1,57 @@
-# VisualSwap core algorithm
+# Vision Reasoning inference framework
 
-Inference-time code for the VisualSwap experiments: the image-swap protocol,
-the prompt-based re-examination interventions, the attention instrumentation,
-and the scoring/summary used to produce the paper tables. There is **no
-training stage**; everything runs at inference.
+A small, typed inference framework for vision-language models. The **core**
+owns model loading, generation, record validation, configuration and the
+method lifecycle; **algorithms are plugins** registered by name. The original
+VisualSwap study is kept as one plugin (`plugins/visualswap`) rather than as
+the package itself, so new protocols, datasets and interventions can be added
+without touching the base inference path.
 
-The extraction keeps only the algorithm. Experiment harnesses (bash scripts,
-per-run JSON configs, extra model/benchmark adapters) were intentionally
-dropped. Two Qwen3-VL checkpoints are wired in as illustrative targets:
-`Qwen3-VL-8B-Instruct` and `Qwen3-VL-8B-Thinking`.
+There is no training stage; everything runs at inference.
 
-## Protocol
+## Layout
+
+```
+Code/
+  data/  models/  results/        artifact roots (placeholders, see READMEs)
+  src/vreason/
+    config.py                     typed core config + plugin section registry
+    cli.py                        python -m vreason {list,check,run,summarize,rescore}
+    paths.py                      VREASON_ROOT-relative paths
+    core/
+      backends/
+        hf.py                     processor/model loading, generation, token helpers
+        vllm.py                   vLLM engine + chunked batched generation
+      models/
+        spec.py                   resolved ModelSpec (token id, trace layers, ...)
+        qwen3_vl.py               Qwen3-VL eager-attention capture / floor / amplify
+      data.py                     image/text segment helpers
+      method.py                   RunContext + BaseMethod
+      records.py                  validated StageRecord JSONL loading
+      registry.py                 method/analysis registries
+      stats.py                    bootstrap/t-test helpers
+    methods/                      algorithm plugins (registered by name)
+      config.py                   typed config sections for each method
+      attention_amplify.py
+      attention_floor.py
+      attention_probe.py
+      context_ablation.py
+      reimage.py
+    plugins/
+      __init__.py                 lazy analysis catalogue
+      visualswap/
+        config.py                 protocol section
+        dataset.py                VS-Bench parquet + original TSV -> samples
+        prompts.py                exp1-exp4 prompt layouts + re-image prompts
+        parsers.py / scoring.py   answer parsing and exp1/2/3 scoring
+        protocol.py               main exp1-exp4 protocol (a method plugin)
+        records.py                result path layout + sample selection
+        analysis.py               table generation
+        rescore.py                offline re-scoring
+    utils/                        logging + JSONL helpers
+```
+
+## Protocol (VisualSwap plugin)
 
 For a sample with original image `I_b`, modified image `I_a`, question `Q` and
 swapped-image reasoning `R_a`:
@@ -27,32 +68,6 @@ original image, so a correct exp1 that turns wrong after `R_a` is the
 *inertia* failure the paper studies. exp2 must be scored against the modified
 answer.
 
-## Layout
-
-```
-Code/
-  data/  models/  results/        artifact roots (placeholders, see READMEs)
-  src/visualswap/
-    cli.py                        python -m visualswap {list,check,run,summarize,rescore}
-    config.py                     typed ExperimentConfig / SummaryConfig + dotted --set
-    paths.py                      VISUALSWAP_ROOT-relative paths
-    backends/
-      spec.py                     ModelSpec (Qwen3-VL defaults)
-      hf.py                       processor/model loading, input building
-      vllm.py                     vLLM engine + chunked generation
-      qwen_attention.py           eager attention hooks, floor/amplify forwards
-    data/
-      visualswap.py               VS-Bench parquet + original TSV -> sample dicts
-      prompts.py                  exp1-exp4 prompt layouts
-      records.py                  validated StageRecord replay of saved generations
-    scoring/
-      parsers.py                  letters, numbers, options
-      visualswap.py               exp1/exp2/exp3 scoring
-    methods/                      six runnable experiments
-    analysis/                     visualswap summary + stats
-    tools/rescore.py              offline re-scoring with corrected metadata
-```
-
 ## Install
 
 ```bash
@@ -61,52 +76,80 @@ pip install -r requirements.txt
 pip install -e .
 ```
 
-For tests and summaries only, `pip install -e .` plus `pip install pytest` is
-enough; torch/vLLM are imported lazily.
+For tests and summaries only, `pip install -e ".[core]"` plus
+`pip install pytest` is enough; torch/vLLM stay lazy.
 
 ## Artifacts
 
-Set `VISUALSWAP_ROOT` to relocate `data/`, `models/` and `results/` without
+Set `VREASON_ROOT` to relocate `data/`, `models/` and `results/` without
 editing code. See [data/README.md](data/README.md) and
 [models/README.md](models/README.md).
 
 ```bash
-python -m visualswap check      # paths + optional dependency probe
+python -m vreason check      # paths + optional dependency probe
 ```
+
+## Base VLM inference
+
+The minimal batched path used by the protocol is three vLLM calls:
+
+```python
+from vreason.config import load_experiment_config
+from vreason.core.backends import vllm
+
+cfg = load_experiment_config("my_run.json")
+llm = vllm.build_llm("models/Qwen3-VL-8B-Instruct", cfg.generation)
+sp = vllm.sampling_params(cfg.generation)
+texts = vllm.generate_chunked(llm, requests, sp, cfg.generation.chunk_size, "demo")
+```
+
+`requests` is a list of `{"prompt": ..., "multi_modal_data": {"image": ...}}`
+dictionaries. For attention inspection, the HF path is:
+
+```python
+from vreason.core.backends import hf
+
+processor = hf.load_processor("models/Qwen3-VL-8B-Instruct")
+model = hf.load_model("models/Qwen3-VL-8B-Instruct", gpu=0)
+text, info = hf.generate(model, processor, prompt, images, max_new_tokens=512)
+```
+
+Model-specific attention hooks live in `core/models/qwen3_vl.py`; algorithms
+consume `ctx.spec` and the generic `hf` helpers rather than duplicating them.
 
 ## Quick start
 
 ```bash
-python -m visualswap list
+python -m vreason list
 
 # main protocol (resumable)
-python -m visualswap run visualswap \
+python -m vreason run visualswap \
   --model Qwen3-VL-8B-Instruct \
   --output results/visualswap/Qwen3-VL-8B-Instruct \
   --gpu 0 --set dataset.subset=MathVista_MINI
 
 # mechanism runs read the saved generations
-python -m visualswap run attention_probe --model Qwen3-VL-8B-Thinking \
+python -m vreason run attention_probe --model Qwen3-VL-8B-Thinking \
   --output results/visualswap_attention/Qwen3-VL-8B-Thinking.jsonl \
   --set dataset.subset=MathVista_MINI attention_probe.mode=main
 
-python -m visualswap run reimage --model Qwen3-VL-8B-Instruct \
+python -m vreason run reimage --model Qwen3-VL-8B-Instruct \
   --output results/visualswap_reimage/Qwen3-VL-8B-Instruct.jsonl
 
 # tables without a GPU
-python -m visualswap summarize visualswap --root results/visualswap
+python -m vreason summarize visualswap --root results/visualswap
 ```
 
 ## Configuration
 
-All runtime defaults live in one typed `ExperimentConfig` in
-`src/visualswap/config.py`, grouped into sections (`dataset`, `model`,
-`runtime`, `generation`, `protocol`, `context_ablation`, `attention_probe`,
-`attention_floor`, `attention_amplify`, `reimage`). Methods read
-`ctx.cfg.attention_floor.tau` instead of scattered dictionary lookups.
+Core sections are `dataset`, `model`, `runtime`, `generation`. Methods and
+plugins contribute frozen dataclass sections at import time
+(`attention_floor`, `attention_amplify`, `attention_probe`,
+`context_ablation`, `reimage`, `protocol`). Methods still read typed
+attributes such as `ctx.cfg.attention_floor.tau`.
 
-A JSON file or `--set` override uses the same dotted paths; unknown keys and
-wrong types fail before any model is loaded:
+A JSON file or `--set` override uses dotted paths; unknown keys and wrong
+types fail before any model is loaded:
 
 ```json
 {
@@ -117,35 +160,69 @@ wrong types fail before any model is loaded:
 ```
 
 ```bash
-python -m visualswap run attention_floor --model Qwen3-VL-8B-Thinking \
+python -m vreason run attention_floor --model Qwen3-VL-8B-Thinking \
   --output results/visualswap_floor/Qwen3-VL-8B-Thinking.jsonl \
   --config my_run.json --set generation.probe_max_new_tokens=256
 
 # list values use JSON syntax; quote the whole override in the shell
-python -m visualswap run attention_floor --model Qwen3-VL-8B-Thinking \
+python -m vreason run attention_floor --model Qwen3-VL-8B-Thinking \
   --output results/visualswap_floor/Qwen3-VL-8B-Thinking.jsonl \
   --set 'attention_floor.conditions=["probe","probe_floor_mid"]'
 ```
 
-Saved generations consumed by the mechanism methods and summaries are
-validated into `StageRecord` (`id`, `output`, `score`, `pred`, plus preserved
-extra fields) when they are loaded. A malformed line or changed field type
-reports `path:line` immediately, before the model is loaded. Resuming the main
-protocol ignores one truncated final line (no trailing newline), since a killed
-writer leaves it behind; all complete lines are still validated.
+Saved generations consumed by methods and summaries are validated into
+`StageRecord` (`id`, `output`, `score`, `pred`, plus preserved extra fields)
+when they are loaded. A malformed line or changed field type reports
+`path:line` immediately, before the model is loaded. Resuming the main
+protocol ignores one truncated final line (no trailing newline), since a
+killed writer leaves it behind; all complete lines are still validated.
 
 ## Methods
 
-| name | what it runs | output |
+| name | kind | what it runs |
 |---|---|---|
-| `visualswap` | exp1-exp4 over vLLM | `<out>/<subset>_exp{1..4}.jsonl` |
-| `context_ablation` | probe with 0/25/50/75/100% of `R_a` | one JSONL, `ratio` column |
-| `attention_probe` | teacher-forced image-attention trace (main / context) | `<model>_main.jsonl` etc. |
-| `reimage` | re-append `I_b` before/after `P` or in a new user turn | `<model>.jsonl` |
-| `attention_floor` | per-head image-attention floor during decoding | `<model>_full.jsonl` |
-| `attention_amplify` | multiply image attention by `alpha` | `<model>_full.jsonl` |
+| `visualswap` | protocol plugin | exp1-exp4 over vLLM |
+| `context_ablation` | request transform | probe with 0/25/50/75/100% of `R_a` |
+| `attention_probe` | trace probe | teacher-forced image-attention trace |
+| `reimage` | request + capture | re-append `I_b` before/after `P` or in a new user turn |
+| `attention_floor` | attention transform | per-head dynamic image-attention floor |
+| `attention_amplify` | attention transform | multiply image attention by `alpha` |
 
-The three attention/re-append methods hook Qwen's eager attention path.
+The three attention/intervention methods hook Qwen's eager attention path.
+The algorithms live in `methods/`; VisualSwap-specific data, prompts and
+scoring live in `plugins/visualswap/`.
+
+## Adding a method
+
+A method is a class with `run(ctx)`, registered by name and listed in
+`METHOD_MODULES` so `list` stays import-light:
+
+```python
+# src/vreason/methods/my_probe.py
+from ..core.method import BaseMethod, RunContext
+from ..core.registry import register_method
+
+@register_method("my_probe")
+class MyProbe(BaseMethod):
+    def run(self, ctx: RunContext) -> None:
+        ctx.set_gpu()
+        cfg = ctx.cfg
+        # ctx.output, ctx.spec, ctx.shard(...), ctx.done_keys(...), ctx.open_output(...)
+```
+
+Add `"my_probe": "vreason.methods.my_probe"` to `METHOD_MODULES`, and add a
+frozen dataclass section in `methods/config.py` (or a plugin config) with
+`register_section("my_probe", MyProbeConfig)`. Keep heavy imports inside
+`run` so `vreason list` stays cheap.
+
+## Plugins
+
+`src/vreason/plugins/visualswap/` owns everything specific to the paper:
+dataset decoding, prompt layouts, scoring, result paths and the main
+protocol. A new task/plugin should provide its own sample builder, prompt
+builder, scorer and (optionally) a `protocol` method plugin. The core does not
+import a plugin unless `plugins/__init__.py` (config registration) or a method
+explicitly selects it.
 
 ## Attention mechanics
 
@@ -168,26 +245,14 @@ records image mass at the traced layers (default 18-21).
 `scipy` is optional; the exact binomial test has a pure-Python fallback and
 t-tests fall back to a normal approximation.
 
-## Adding a method
+## Tests
 
-Registries are lazy, so a new method is one file plus one map line:
-
-```python
-# src/visualswap/methods/my_probe.py
-from ..utils.registry import register_method
-from .base import BaseMethod, RunContext
-
-@register_method("my_probe")
-class MyProbe(BaseMethod):
-    def run(self, ctx: RunContext) -> None:
-        ctx.set_gpu()
-        cfg = ctx.cfg
-        # ctx.output, ctx.spec, ctx.shard(...), ctx.done_keys(...), ctx.open_output(...)
+```bash
+python -m pytest -q
 ```
 
-Add `"my_probe": "my_probe"` to `METHOD_MODULES`, and add a frozen dataclass
-section to `ExperimentConfig` for its options. Keep heavy imports (torch, vLLM,
-pyarrow) inside `run` so `list` stays import-light.
+The CPU test suite covers config merging/validation, record schemas, scoring,
+parsers, registries and summary tables. GPU model runs are not part of CI.
 
 ## Provenance
 

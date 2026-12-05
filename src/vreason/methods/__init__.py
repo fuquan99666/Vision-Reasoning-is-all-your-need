@@ -1,0 +1,45 @@
+"""Experiment methods, loaded lazily by name.
+
+``available()`` and the CLI ``list`` command work without importing torch/vLLM;
+only the selected module is imported on ``get_method``.
+"""
+
+from __future__ import annotations
+
+import importlib
+
+from ..core.registry import METHODS
+from . import config as _config  # noqa: F401  (registers method sections)
+
+METHOD_MODULES = {
+    "visualswap": "vreason.plugins.visualswap.protocol",
+    "context_ablation": "vreason.methods.context_ablation",
+    "attention_probe": "vreason.methods.attention_probe",
+    "reimage": "vreason.methods.reimage",
+    "attention_floor": "vreason.methods.attention_floor",
+    "attention_amplify": "vreason.methods.attention_amplify",
+}
+
+METHOD_DESCRIPTIONS = {
+    "visualswap": "Main protocol exp1-4 over vLLM (base / swapped / probe / multi-turn).",
+    "context_ablation": "Probe with 0/25/50/75/100% of R_a retained.",
+    "attention_probe": "Teacher-forced image-attention trace (baseline/probe/multi-turn/context).",
+    "reimage": "Re-append I_b before/after P or in a new user turn; capture both spans.",
+    "attention_floor": "Per-head dynamic image-attention floor during probe decoding.",
+    "attention_amplify": "Multiply image attention by alpha during probe decoding.",
+}
+
+
+def available() -> list[str]:
+    return sorted(set(METHOD_MODULES) | set(METHODS.names()))
+
+
+def get_method(name: str):
+    if name in METHODS:
+        return METHODS.get(name)()
+    module = METHOD_MODULES.get(name)
+    if module is None:
+        raise KeyError(
+            f"unknown method {name!r}; available: {', '.join(available())}")
+    importlib.import_module(module)
+    return METHODS.get(name)()
