@@ -91,14 +91,13 @@ python -m vreason run diag_perturb --model Qwen3-VL-8B-Thinking \
   --output results/diag_a_hrbench --gpu 0 \
   --config configs/diag/exp_a_perturb_occlusion.json \
   --set diag.benchmark=hrbench dataset.subset=HRBench8K dataset.max_samples=200 \
-        diag.shuffle_samples=true generation.max_new_tokens=2048
+        diag.shuffle_samples=true
 
-# 3) MathVista_MINI 对照集 (前 200 题)
+# 3) MathVista_MINI 对照集 (前 200 题；预设已使用 max_new_tokens=8192 防截断)
 python -m vreason run diag_perturb --model Qwen3-VL-8B-Thinking \
   --output results/diag_a_mathvista --gpu 0 \
   --config configs/diag/exp_a_perturb_occlusion.json \
-  --set diag.benchmark=mathvista_orig dataset.subset=MathVista_MINI dataset.max_samples=200 \
-        generation.max_new_tokens=4096
+  --set diag.benchmark=mathvista_orig dataset.subset=MathVista_MINI dataset.max_samples=200
 ```
 
 ### 任务包 B：输入端重复视觉 Embedding（实验 4 + 9）
@@ -146,14 +145,18 @@ python -m vreason summarize diag --root results/diag_c_vstar --plots
 
 所有参数均可通过 JSON 配置文件或 `--set <section>.<key>=<value>` 覆盖（无需改代码）。
 
-### 3.1 算力与防 OOM 相关（实验组可按显卡显存直接调）
+### 3.1 算力与防 OOM / 防截断相关（实验组可按显卡显存直接调）
+
+> **⚠️ 防截断重要提醒（必读）**：
+> 历史本地实测（L1 / L7）表明，`Qwen3-VL-8B-Thinking` 的思维链经常超过 2048 tokens，过小上限会导致 **15%–26% 的假性错误（答案尚未输出就被截断）**，尤其在“无图/噪声/遮挡怀疑”或“周期性注入”场景下更容易拉长思考。
+> 因此 3 套预设配置已统一设置 `generation.max_new_tokens=8192`（简单题遇到 `EOS` 会提前结束，不会浪费额外算力）。**请勿随意把 `max_new_tokens` 调小（例如改回 2048）**；若跑完发现 `summary_table.md` 中基线的 `Trunc (%) > 10%`（如高难数学题），请反过来进一步放宽至 `16384` 并向算法组同步！
 
 | 参数路径 | 默认值 | 含义 | 何时需要调 & 推荐范围 |
 | :--- | :---: | :--- | :--- |
 | `generation.max_pixels` | A/C: `4194304` (4M)<br>B: `2097152` (2M) | 单张图最大像素上限 | **显存不够/OOM 时首选调低**（如 `1048576` 或 `2097152`）；80GB H200 跑 HRBench-8K 可调高至 `8388608` |
-| `generation.max_new_tokens` | `2048` | 最大生成长度 | 若 `truncated_rate > 15%`（特别是 `MathVista_MINI`），调至 `4096` |
+| `generation.max_new_tokens` | **`8192`** | 最大生成长度 | **请勿轻易调小！** 若 `Trunc (%) > 10%` 可调高至 `16384`；仅在 24GB 小显存卡出现极端长循环 OOM 时才考虑退至 `4096` 并注明 |
 | `dataset.max_samples` | `191` / `200` | 评测样本上限 | Pilot 快速验证可设为 `30` 或 `50`；全量设为 `null` |
-| `diag.attn_every` | `16` | 注意力采样步频（仅采样步开 eager） | 速度偏慢可放宽到 `32`；想看极细曲线可缩到 `8` |
+| `diag.attn_every` | `32` | 注意力采样步频（仅采样步开 eager；注入前后 ±2 步仍强制逐帧采样） | 速度偏慢可放宽到 `64`；想看极细曲线可缩到 `16` |
 | `diag.save_spatial_maps` | `true` | 是否保存 2D 空间注意力 `.npz` | 仅跑大规模超参扫描时可设为 `false` 省磁盘 |
 | `diag.save_visual_samples` | `12` | 保存多少条样本的原图/遮挡图 PNG | 报告只需典型样例，`12`~`20` 足够 |
 
@@ -231,7 +234,7 @@ results/<你的输出目录>/
 ### 结果验收自检清单（上传 Hub 前核对 4 项）
 1. `summary_table.md` 底部 `Attention partition normalization check: PASS`（误差 `< 0.02`）。
 2. 各条件样本数 `n` 一致且无大面积 `[error]` 跳过（日志中错误率 `< 2%`）。
-3. `truncated_rate` 在合理范围（若 `baseline` 截断率 `> 20%`，需向算法组反馈是否提高 `max_new_tokens`）。
+3. **重点核查截断率 `Trunc (%)`**：预设 `max_new_tokens=8192` 下，基线截断率通常应 `< 10%`；若仍出现 `Trunc (%) > 10%`（或大量样本因未闭合 `</think>` 导致 `unparsed`），请务必告知算法组评估是否升至 `16384` 重测，避免把截断错误混入结论。
 4. 仅把 `report/hub_upload/` 内的小文件（总计 `< 10 MiB`）通过 `expctl.py upload` 上传到 Hub；原始 `records*.jsonl` 与 `spatial_maps/` 留存服务器 `shared-data/` 并在说明中登记路径。
 
 ---
@@ -257,7 +260,7 @@ results/<你的输出目录>/
 2. 先运行 `python -m vreason check` 和 `python -m vreason list` 检查环境（若缺 matplotlib 则安装 `pip install matplotlib`）。
 3. 必须先用 `--set runtime.smoke=true` 跑一次 2 题冒烟测试，并运行 `python -m vreason summarize diag --root <smoke_dir> --plots`，确认无报错且 `Attention partition normalization check: PASS` 后再启动正式实验。
 4. 正式实验请使用多卡分片（若多卡：`--shard-index i --shard-count N` 指向同一个 `--output` 目录）并始终加上 `--set runtime.resume=true` 以便断线续跑。
-5. 若遇到 CUDA OOM，仅允许依次调整：`--set generation.max_pixels=2097152`（或 `1048576`）或降低 `diag.attn_every=32`，并在最终汇报中明确写明改动了哪个参数。若出现代码级 traceback，保留完整日志停止并反馈给算法开发组，不要私自魔改核心代码。
+5. 防截断与防 OOM 规则：预设已将 `generation.max_new_tokens` 设为 `8192`（简单题遇 EOS 会提前停止），**禁止私自把 `max_new_tokens` 调小（如改回 2048）以免造成大量被截断答案**。若遇到 CUDA OOM，仅允许依次调整：`--set generation.max_pixels=2097152`（或 `1048576`）或放宽 `diag.attn_every=64`，并在最终汇报中明确写明改动了哪个参数。若跑完后发现 `summary_table.md` 中基线 `Trunc (%) > 10%`，需在汇报中醒目标注并建议是否提至 `16384`。若出现代码级 traceback，保留完整日志停止并反馈给算法开发组，不要私自魔改核心代码。
 6. 全部 shard 结束后，运行：
    `python -m vreason summarize diag --root <output_dir> --plots`
    检查 `<output_dir>/report/summary_table.md`、`<output_dir>/report/cases_review.md`、`<output_dir>/report/figures/` 与 `<output_dir>/report/hub_upload/MANIFEST.txt`。

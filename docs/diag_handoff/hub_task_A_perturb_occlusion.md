@@ -41,12 +41,12 @@ python -m vreason run diag_perturb --model Qwen3-VL-8B-Thinking \
   --set diag.benchmark=hrbench dataset.subset=HRBench8K dataset.max_samples=200 \
         diag.shuffle_samples=true runtime.resume=true
 
-# MathVista_MINI (200 题)
+# MathVista_MINI (200 题；预设已含 max_new_tokens=8192 防截断)
 python -m vreason run diag_perturb --model Qwen3-VL-8B-Thinking \
   --output results/diag_a_mathvista --gpu 0 \
   --config configs/diag/exp_a_perturb_occlusion.json \
   --set diag.benchmark=mathvista_orig dataset.subset=MathVista_MINI dataset.max_samples=200 \
-        generation.max_new_tokens=4096 runtime.resume=true
+        runtime.resume=true
 ```
 
 ### 3. 一键汇总与出图
@@ -56,12 +56,13 @@ python -m vreason summarize diag --root results/diag_a_hrbench --plots
 python -m vreason summarize diag --root results/diag_a_mathvista --plots
 ```
 
-## 可调参数说明
-- OOM 时优先调低 `generation.max_pixels=2097152`（或 `1048576`）。
+## 可调参数与防截断提醒
+- **⚠️ 防截断（重要）**：`Qwen3-VL-8B-Thinking` 思维链较长（尤其是无图/噪声/遮挡时易反复怀疑），预设已统一设置 `generation.max_new_tokens=8192`（遇 EOS 会自动提前结束，不增加短题开销）。**请勿随意调小此上限**；若汇总表中基线 `Trunc (%) > 10%`，建议升至 `16384` 重测，避免出现大量被截断的无效答案。
+- OOM 时优先调低 `generation.max_pixels=2097152`（或 `1048576`）或放宽 `diag.attn_every=64`。
 - 遮挡填充方式默认 `diag.mask_fill=mean`；若需对比黑块/噪声块可传 `zero` / `gaussian`。
 - 显著性默认 `diag.saliency_method=self_attn`；可在 MathVista 上抽测对比 `diag.saliency_method=edge`。
 
 ## 交付与验收标准
-1. 检查 `report/summary_table.md` 中 `Attention partition normalization check: PASS`。
+1. 检查 `report/summary_table.md` 中 `Attention partition normalization check: PASS`，并核查 `Trunc (%)` 未出现大面积截断。
 2. 使用 `expctl.py upload` 将每个数据集 `report/hub_upload/` 下的 `< 10 MiB` 报告包（`summary.json`、`summary_table.md`、`cases_review.md` 及核心图）上传至本实验 `results/`。
 3. 原始 `records*.jsonl` 与 `spatial_maps/*.npz` 保留在服务器 `shared-data/` 并在结果说明中注明路径。

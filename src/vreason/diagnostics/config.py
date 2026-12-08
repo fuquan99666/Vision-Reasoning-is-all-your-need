@@ -94,7 +94,7 @@ class DiagConfig:
     shallow_layers: tuple[int, ...] = (2, 3, 4, 5)
     mid_layers: tuple[int, ...] = (16, 17, 18, 19)
     deep_layers: tuple[int, ...] = (30, 31, 32, 33)
-    attn_every: int = 16
+    attn_every: int = 32
     attn_window_around_inject: int = 2
     save_spatial_maps: bool = True
     spatial_max_snapshots: int = 12

@@ -46,12 +46,12 @@ python -m vreason run diag_inject --model Qwen3-VL-8B-Thinking \
   --set diag.benchmark=hrbench dataset.subset=HRBench8K dataset.max_samples=200 \
         diag.shuffle_samples=true runtime.resume=true
 
-# MathVista_MINI (200 题)
+# MathVista_MINI (200 题；预设已含 max_new_tokens=8192 防截断)
 python -m vreason run diag_inject --model Qwen3-VL-8B-Thinking \
   --output results/diag_c_mathvista --gpu 0 \
   --config configs/diag/exp_c_periodic_inject.json \
   --set diag.benchmark=mathvista_orig dataset.subset=MathVista_MINI dataset.max_samples=200 \
-        generation.max_new_tokens=4096 runtime.resume=true
+        runtime.resume=true
 ```
 
 ### 3. 一键汇总与出图
@@ -61,13 +61,14 @@ python -m vreason summarize diag --root results/diag_c_hrbench --plots
 python -m vreason summarize diag --root results/diag_c_mathvista --plots
 ```
 
-## 可调参数说明（按算法组后续消融需要）
+## 可调参数与防截断提醒（按算法组后续消融需要）
+- **⚠️ 防截断（重要）**：周期性注入会自然拉长思考过程，预设已统一设置 `generation.max_new_tokens=8192`（遇 EOS 会自动提前结束），**请勿随意调小此上限**；若汇总表中出现 `Trunc (%) > 10%`，建议进一步升至 `16384` 重测，避免大量答案被截断。
 - `diag.inject_interval`：默认 `128`，可扫 `64 / 128 / 256`
 - `diag.max_injections`：默认 `4`，可扫 `2 / 4 / 6`
 - `diag.vision_text_order`：默认 `"vision_first"`，可消融 `"text_first"`
 - `diag.random_embed_scale`：默认 `1.0`；`diag.random_embed_deepstack`：默认 `false`；`diag.random_embed_3d_pos`：默认 `false`
 
 ## 交付与验收标准
-1. 检查 `report/summary_table.md` 中 `Attention partition normalization check: PASS` 且各干预条件的 `Mean Inj > 0`。
+1. 检查 `report/summary_table.md` 中 `Attention partition normalization check: PASS`、各干预条件的 `Mean Inj > 0`，并核查 `Trunc (%)` 未出现大面积截断。
 2. 重点检查 `report/figures/image_attention_by_condition.png`、`attention_region_evolution.png`（确认注入虚线处注意力峰谷变化）与 `cases_review.md`（查看带 `[INJECT #...]` 标记的救回/伤害样例）。
 3. 使用 `expctl.py upload` 上传 `report/hub_upload/`（`< 10 MiB`）至本实验 `results/`；大文件留存 `shared-data/`。

@@ -4,7 +4,7 @@
     "max_samples": 191
   },
   "generation": {
-    "max_new_tokens": 2048,
+    "max_new_tokens": 8192,
     "temperature": 0.1,
     "top_p": 1.0,
     "top_k": -1,
@@ -35,7 +35,7 @@
     "shallow_layers": [2, 3, 4, 5],
     "mid_layers": [16, 17, 18, 19],
     "deep_layers": [30, 31, 32, 33],
-    "attn_every": 16,
+    "attn_every": 32,
     "attn_window_around_inject": 2,
     "save_spatial_maps": true,
     "spatial_max_snapshots": 12,

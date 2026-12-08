@@ -36,12 +36,12 @@ python -m vreason run diag_repeat --model Qwen3-VL-8B-Thinking \
   --set diag.benchmark=hrbench dataset.subset=HRBench8K dataset.max_samples=200 \
         diag.shuffle_samples=true runtime.resume=true
 
-# MathVista_MINI (200 题)
+# MathVista_MINI (200 题；预设已含 max_new_tokens=8192 防截断)
 python -m vreason run diag_repeat --model Qwen3-VL-8B-Thinking \
   --output results/diag_b_mathvista --gpu 0 \
   --config configs/diag/exp_b_repeat_image.json \
   --set diag.benchmark=mathvista_orig dataset.subset=MathVista_MINI dataset.max_samples=200 \
-        generation.max_new_tokens=4096 runtime.resume=true
+        runtime.resume=true
 ```
 
 ### 3. 一键汇总与出图（含专属 `repeat_copy_attention.png`）
@@ -51,11 +51,12 @@ python -m vreason summarize diag --root results/diag_b_hrbench --plots
 python -m vreason summarize diag --root results/diag_b_mathvista --plots
 ```
 
-## 可调参数说明
-- 若 `repeat_5` 在高分辨率图上 OOM，可下调 `--set generation.max_pixels=1048576`（同时确保 `repeat_1/2/3/5` 在同一次运行中使用完全相同的 `max_pixels` 以保证公平对照！）。
+## 可调参数与防截断提醒
+- **⚠️ 防截断（重要）**：预设已统一设置 `generation.max_new_tokens=8192`（遇 EOS 会自动提前结束），**请勿随意调小此上限**以免 Thinking 答案被频繁截断；若汇总表中基线 `Trunc (%) > 10%`，建议进一步放宽至 `16384`。
+- 若 `repeat_5` 在高分辨率图上 OOM，优先下调 `--set generation.max_pixels=1048576`（并确保 `repeat_1/2/3/5` 在同一次运行中使用完全相同的 `max_pixels` 以保证公平对照！）。
 - 如需追加更多重复次数，可覆盖 `--set 'diag.repeat_counts=[1,2,3,5,8]'`。
 
 ## 交付与验收标准
-1. 检查 `report/summary_table.md` 中 `Attention partition normalization check: PASS`。
+1. 检查 `report/summary_table.md` 中 `Attention partition normalization check: PASS`，并核查 `Trunc (%)` 未出现大面积截断。
 2. 确认 `report/figures/repeat_copy_attention.png` 正常展示 Copy 1..K 在浅/中/深层的注意力分布。
 3. 使用 `expctl.py upload` 上传 `report/hub_upload/`（`< 10 MiB`）至本实验 `results/`；大文件留存 `shared-data/`。
