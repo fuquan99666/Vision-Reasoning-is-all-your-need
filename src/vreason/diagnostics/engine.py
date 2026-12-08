@@ -162,6 +162,14 @@ def _extract_image_and_deepstack(vision_out) -> tuple[Any, list[Any]]:
     return img_tensor, ds_list
 
 
+def _decode_keep_think(tokenizer, ids: list[int]) -> str:
+    """Decode generated tokens while keeping ``<think>``/``</think>`` intact."""
+    text = tokenizer.decode(ids, skip_special_tokens=False)
+    for tok in ("<|im_end|>", "<|endoftext|>", "<|im_start|>", "<|pad|>"):
+        text = text.replace(tok, "")
+    return text.strip()
+
+
 def _sample_next_token(
     logits,
     *,
@@ -521,10 +529,12 @@ class Qwen3VLDiagnosticEngine:
         try:
             with torch.no_grad():
                 tracer.capture_active = False
+                if hasattr(self._core, "rope_deltas"):
+                    self._core.rope_deltas = None
                 prefill_out = self.model(**inputs, use_cache=True)
                 past_kv = _get_cache_from_output(prefill_out)
                 prefill_len = int(inputs["input_ids"].shape[1])
-                rope_deltas = getattr(self._core, "rope_deltas", None)
+                rope_deltas = getattr(self._core, "rope_deltas", None) if grid_thw is not None else None
                 next_pos = prefill_len + (
                     int(rope_deltas.reshape(-1)[0].item()) if rope_deltas is not None else 0
                 )
@@ -637,9 +647,11 @@ class Qwen3VLDiagnosticEngine:
             with torch.no_grad():
                 if tracer is not None:
                     tracer.capture_active = False
+                if hasattr(self._core, "rope_deltas"):
+                    self._core.rope_deltas = None
                 prefill_out = self.model(**inputs, use_cache=True)
                 past_kv = _get_cache_from_output(prefill_out)
-                rope_deltas = getattr(self._core, "rope_deltas", None)
+                rope_deltas = getattr(self._core, "rope_deltas", None) if grid_thw is not None else None
                 next_rope_pos = prefill_len + (
                     int(rope_deltas.reshape(-1)[0].item()) if rope_deltas is not None else 0
                 )
@@ -740,9 +752,7 @@ class Qwen3VLDiagnosticEngine:
                     )
                     if should_inject:
                         if pending_ids:
-                            annotated_parts.append(
-                                self.tokenizer.decode(pending_ids, skip_special_tokens=True)
-                            )
+                            annotated_parts.append(_decode_keep_think(self.tokenizer, pending_ids))
                             pending_ids.clear()
 
                         (
@@ -800,8 +810,8 @@ class Qwen3VLDiagnosticEngine:
                     hit_max_tokens = True
 
             if pending_ids:
-                annotated_parts.append(self.tokenizer.decode(pending_ids, skip_special_tokens=True))
-            output_text = self.tokenizer.decode(generated_ids, skip_special_tokens=True)
+                annotated_parts.append(_decode_keep_think(self.tokenizer, pending_ids))
+            output_text = _decode_keep_think(self.tokenizer, generated_ids)
             annotated_text = "".join(annotated_parts)
             trace_records = list(tracer.records) if tracer is not None else []
             spatial_snaps = list(tracer.spatial_snapshots) if tracer is not None else []
