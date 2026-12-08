@@ -14,7 +14,7 @@
 
 ## 标准执行命令
 
-### 1. 冒烟验证（必做）
+### 1. 冒烟验证（必做，约 2 分钟）
 ```bash
 python -m vreason run diag_repeat --model Qwen3-VL-8B-Thinking \
   --output results/smoke_diag_b --gpu 0 \
@@ -22,7 +22,21 @@ python -m vreason run diag_repeat --model Qwen3-VL-8B-Thinking \
 python -m vreason summarize diag --root results/smoke_diag_b --plots
 ```
 
-### 2. 正式运行
+### 2. 小规模 Pilot 定标（实验组执行，算法组远程确认；复用断点零浪费）
+> 由于算法组无 GPU，请先在首个基准前 30 题上跑 Pilot 并出图，确认：
+> - `repeat_5` 在当前显卡上以默认 `generation.max_pixels=2097152` 无 OOM（若 OOM 则统一下调为 `1048576` 并确保 1/2/3/5× 使用同一上限）；
+> - `report/figures/repeat_copy_attention.png` 正常展示各副本注意力占比且 `Trunc (%)` 合理。
+> 确认后步骤 3 保持 `--set runtime.resume=true` 即可续跑，前 30 题不重跑。
+
+```bash
+python -m vreason run diag_repeat --model Qwen3-VL-8B-Thinking \
+  --output results/diag_b_vstar --gpu 0 \
+  --config configs/diag/exp_b_repeat_image.json \
+  --set dataset.max_samples=30 runtime.resume=true
+python -m vreason summarize diag --root results/diag_b_vstar --plots
+```
+
+### 3. 正式全量运行
 ```bash
 # V*Bench 全量
 python -m vreason run diag_repeat --model Qwen3-VL-8B-Thinking \
@@ -44,7 +58,7 @@ python -m vreason run diag_repeat --model Qwen3-VL-8B-Thinking \
         runtime.resume=true
 ```
 
-### 3. 一键汇总与出图（含专属 `repeat_copy_attention.png`）
+### 4. 一键汇总与出图（含专属 `repeat_copy_attention.png`）
 ```bash
 python -m vreason summarize diag --root results/diag_b_vstar --plots
 python -m vreason summarize diag --root results/diag_b_hrbench --plots

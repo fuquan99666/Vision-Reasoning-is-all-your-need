@@ -13,8 +13,11 @@
 
 全条件同步执行浅/中/深层注意力采集（含每次回看前后 ±2 步强制采样，实验 9），并在所有可视化图中明确标出回看点（区分 `512t interval` 红虚线与 `pre-</think>` 紫点划线，且额外生成按 `Δstep = 0` 精确对齐的 `lookback_aligned_attention.png`）。
 
-## 执行前注意（算法组 Pilot 定标）
-> 正式在全量数据集放量前，建议先确认算法组在 `V*Bench` 前 40 题上的 Pilot 结果（检查 `512` token 周期触发与 `pre-</think>` 兜底触发的比例、以及 `vision_first` 效果）。
+## 执行前注意（实验组 Pilot 定标 + 算法组远程确认）
+> 由于算法组无 GPU，请实验组在全量放量前，先在首个基准（如 `V*Bench`）前 30 题上跑一次 Pilot 并生成 `report/`，发给算法组远程确认以下 3 项后再用 `runtime.resume=true` 续跑全量（前 30 题自动复用，零算力浪费）：
+> 1. `summary_table.md` 中 `Lookbacks (int / pre-think)` 触发比例与 `lookback_aligned_attention.png` 是否清晰合理；
+> 2. `cases_review.md` 中 `periodic_random_gaussian` 注入后模型输出是否仍正常可读（若出现崩溃乱码，算法组将指示把 `diag.random_embed_scale` 调降至 `0.5`）；
+> 3. 确认是否需要额外加测一组小规模超参对照（如 `diag.inject_interval=256` 或 `diag.vision_text_order=text_first`）。
 
 ## 执行模型与数据集
 
@@ -27,7 +30,7 @@
 
 ## 标准执行命令
 
-### 1. 冒烟验证（必做）
+### 1. 冒烟验证（必做，约 2 分钟）
 ```bash
 python -m vreason run diag_inject --model Qwen3-VL-8B-Thinking \
   --output results/smoke_diag_c --gpu 0 \
@@ -35,7 +38,16 @@ python -m vreason run diag_inject --model Qwen3-VL-8B-Thinking \
 python -m vreason summarize diag --root results/smoke_diag_c --plots
 ```
 
-### 2. 正式运行（建议 4 卡并行 + resume）
+### 2. 小规模 Pilot 定标（实验组先跑 30 题出图 -> 算法组远程拍板）
+```bash
+python -m vreason run diag_inject --model Qwen3-VL-8B-Thinking \
+  --output results/diag_c_vstar --gpu 0 \
+  --config configs/diag/exp_c_periodic_inject.json \
+  --set dataset.max_samples=30 runtime.resume=true
+python -m vreason summarize diag --root results/diag_c_vstar --plots
+```
+
+### 3. 正式全量运行（算法组确认参数后，建议 4 卡并行 + `resume=true` 复用前 30 题）
 ```bash
 # V*Bench 全量（按需把 inject_interval 替换为算法组定标值）
 python -m vreason run diag_inject --model Qwen3-VL-8B-Thinking \
@@ -57,7 +69,7 @@ python -m vreason run diag_inject --model Qwen3-VL-8B-Thinking \
         runtime.resume=true
 ```
 
-### 3. 一键汇总与出图
+### 4. 一键汇总与出图
 ```bash
 python -m vreason summarize diag --root results/diag_c_vstar --plots
 python -m vreason summarize diag --root results/diag_c_hrbench --plots

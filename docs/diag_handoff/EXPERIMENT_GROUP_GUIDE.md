@@ -160,7 +160,7 @@ python -m vreason summarize diag --root results/diag_c_vstar --plots
 | `diag.save_spatial_maps` | `true` | 是否保存 2D 空间注意力 `.npz` | 仅跑大规模超参扫描时可设为 `false` 省磁盘 |
 | `diag.save_visual_samples` | `12` | 保存多少条样本的原图/遮挡图 PNG | 报告只需典型样例，`12`~`20` 足够 |
 
-### 3.2 实验机制与算法超参（建议先由算法组定标，再由实验组做消融扫描）
+### 3.2 实验机制与算法超参（由实验组先跑 30 题 Pilot 产出图表，算法组远程看图定标后再放量）
 
 | 参数路径 | 默认值 | 含义 | 推荐消融/扫描范围 |
 | :--- | :---: | :--- | :--- |
@@ -180,21 +180,41 @@ python -m vreason summarize diag --root results/diag_c_vstar --plots
 
 ---
 
-## 4. 算法组启动节奏 vs 实验组放量节奏
+## 4. 算法组（无卡）与实验组（有卡）的协同执行节奏
 
-为了避免盲目在 3 个数据集上跑完大批量实验后才发现超参（尤其是注入间隔或分辨率上限）不合适，建议按**“两阶段启动”**推进：
+由于**算法开发组没有 GPU**，所有上卡步骤（含小规模 Pilot 定标）均由**实验组**执行；算法组负责远程审阅 Pilot 图表与 CoT 病例并在放量前快速拍板超参，避免跑完全量才发现参数或遮挡/噪声设置不合适。
 
-### 阶段 1：算法组先导定标（Pilot Gate，单卡约 30–60 分钟）
-建议算法组先在 **`V*Bench` 前 40 题** 上快速跑以下 3 个定标检查并看图确认：
-1. **双触发回看机制核验（实验 5–8）**：默认规则为**每 `512` tokens 触发一次，或思考未满 `512` tokens 即将结束（`</think>`）时拦截触发一次兜底回看**。通过 `summary_table.md` 的 `Lookbacks (int / pre-think)` 与 `lookback_aligned_attention.png`，确认长题与短题均清晰触发了回看，并评估是否需要额外加测 `inject_interval=256`。
-2. **实验 7 顺序与实验 8 对照检查**：在 `periodic_vision_text` 中对比 `vision_first` vs `text_first`，并确认 `periodic_random_gaussian` 不会导致模型输出崩溃乱码（若乱码，调小 `random_embed_scale=0.5`）。
-3. **遮挡显著性肉眼抽查（实验 3）**：打开 `report/figures/spatial_overlays/`，确认 `saliency_mask_30` 确实遮到了问题目标物体，而非背景角落（对几何/白底黑线图如 `MathVista`，同步抽查 `self_attn` vs `edge` 哪个定位更准）。
+> **零算力浪费技巧**：Pilot 直接输出到正式目录（如 `--output results/diag_c_vstar`）并传 `--set dataset.max_samples=30`。若算法组看图后确认默认参数无需修改，正式放量时只要加 `--set runtime.resume=true`，前 30 题会自动跳过复用！
 
-### 阶段 2：实验组并行放量（Hub 任务包 A / B / C）
-阶段 1 定标参数确认后，在 `vthub` 上分发 **3 个独立任务包**，由实验组同学并行认领（数据集可按服务器现成资源自行替换/增补，尽量保持 `191 + 200 + 200` 的三类配比与样本量，并在上传结果时写明实际数据集）：
+### 阶段 1：实验组先跑 30 题 Pilot 定标（每任务包单卡约 15–30 分钟）
+每个任务包通过 2 题 Smoke 后，实验组先在任选 1 个基准（推荐 `V*Bench`）的前 30 题上运行 Pilot 并执行 `summarize diag --plots`，将生成的 `report/`（`summary_table.md`、`cases_review.md`、`figures/`）发给算法组远程审阅：
+
+```bash
+# 例：任务包 C 的 30 题 Pilot（任务包 A / B 同理，换 method 与 config 即可）
+python -m vreason run diag_inject --model Qwen3-VL-8B-Thinking \
+  --output results/diag_c_vstar --gpu 0 \
+  --config configs/diag/exp_c_periodic_inject.json \
+  --set dataset.max_samples=30 runtime.resume=true
+python -m vreason summarize diag --root results/diag_c_vstar --plots
+```
+
+各任务包需由**算法组远程看图确认**的定标核查点：
+1. **任务包 A（`diag_perturb`）**：
+   - 打开 `report/figures/spatial_overlays/`，确认 `saliency_mask_30` 确实遮到了问题目标区域而非背景角落（如几何/白底黑线图定位偏散，算法组将指示改用 `diag.saliency_method=edge`）；
+   - 核查 `no_image` / `gaussian_noise` 的 `Trunc (%)` 与 `cases_review.md` 中的异常感知检出是否准确。
+2. **任务包 B（`diag_repeat`）**：
+   - 确认 `repeat_5` 在当前显卡显存下使用 `generation.max_pixels=2097152` 无 OOM（若 OOM，统一下调至 `1048576` 且保证 `repeat_1/2/3/5` 像素上限完全一致）；
+   - 核查 `repeat_copy_attention.png` 正常出图且 `Trunc (%) < 10%`。
+3. **任务包 C（`diag_inject`）**：
+   - 核查 `summary_table.md` 的 `Lookbacks (int / pre-think)` 统计与 `lookback_aligned_attention.png`（确认 `512` token 周期与 `pre-</think>` 兜底均正常触发）；
+   - 核查 `cases_review.md` 中 `periodic_random_gaussian` 的输出是否保持可读（若连续高斯向量导致模型直接崩溃输出乱码，算法组将指示把 `diag.random_embed_scale` 调降至 `0.5` 后重跑）；
+   - 如需对比，算法组可按 Pilot 现象追加一条小规模对照（如 `diag.inject_interval=256` 或 `diag.vision_text_order=text_first`）。
+
+### 阶段 2：算法组远程确认参数 → 实验组并行放量（Hub 任务包 A / B / C）
+算法组远程确认参数（沿用默认或微调 `--set`）后，实验组多卡分片补跑全量（数据集可按服务器现成资源自行替换/增补，尽量保持 `191 + 200 + 200` 的三类配比与样本量，并在上传结果时写明实际数据集）：
 - **任务包 A**：`diag_perturb`（推荐参照 `V*Bench` 191 + `HRBench-8K` 200 + `MathVista_MINI` 200）
 - **任务包 B**：`diag_repeat`（推荐参照 `V*Bench` 191 + `HRBench-8K` 200 + `MathVista_MINI` 200）
-- **任务包 C**：`diag_inject`（按阶段 1 定标的 `inject_interval`，推荐参照 `V*Bench` 191 + `HRBench-8K` 200 + `MathVista_MINI` 200）
+- **任务包 C**：`diag_inject`（推荐参照 `V*Bench` 191 + `HRBench-8K` 200 + `MathVista_MINI` 200）
 
 ---
 
@@ -260,11 +280,12 @@ results/<你的输出目录>/
 【必须遵守的操作流程与红线】
 1. 禁止修改 `src/vreason/` 下的核心算法、引擎与评测逻辑代码；所有参数调整仅通过 `--config` 和 `--set` 完成。
 2. 先运行 `python -m vreason check` 和 `python -m vreason list` 检查环境（若缺 matplotlib 则安装 `pip install matplotlib`）。
-3. 必须先用 `--set runtime.smoke=true` 跑一次 2 题冒烟测试，并运行 `python -m vreason summarize diag --root <smoke_dir> --plots`，确认无报错且 `Attention partition normalization check: PASS` 后再启动正式实验。
-4. 正式实验请使用多卡分片（若多卡：`--shard-index i --shard-count N` 指向同一个 `--output` 目录）并始终加上 `--set runtime.resume=true` 以便断线续跑。
-5. 防截断与防 OOM 规则：预设已将 `generation.max_new_tokens` 设为 `8192`（简单题遇 EOS 会提前停止），**禁止私自把 `max_new_tokens` 调小（如改回 2048）以免造成大量被截断答案**。若遇到 CUDA OOM，仅允许依次调整：`--set generation.max_pixels=2097152`（或 `1048576`）或放宽 `diag.attn_every=64`，并在最终汇报中明确写明改动了哪个参数。若跑完后发现 `summary_table.md` 中基线 `Trunc (%) > 10%`，需在汇报中醒目标注并建议是否提至 `16384`。若出现代码级 traceback，保留完整日志停止并反馈给算法开发组，不要私自魔改核心代码。
-6. 全部 shard 结束后，运行：
+3. 必须先用 `--set runtime.smoke=true` 跑一次 2 题冒烟测试，并运行 `python -m vreason summarize diag --root <smoke_dir> --plots`，确认无报错且 `Attention partition normalization check: PASS`。
+4. **先跑 30 题 Pilot 定标（再放量）**：冒烟通过后，先在首个基准上加 `--set dataset.max_samples=30 runtime.resume=true` 跑 30 题并产出 `report/` 图表，向我（及算法组）汇报 `summary_table.md`、截断率 `Trunc (%)`、关键图表与异常病例（例如：A 组显著性是否遮准目标、B 组 `repeat_5` 显存余量、C 组 `Lookbacks (int / pre-think)` 与 `periodic_random_gaussian` 是否乱码）。待确认无需改超参后，直接在同一输出目录去掉 `max_samples=30` 并保留 `runtime.resume=true` 续跑全量（前 30 题自动复用，不浪费算力）。
+5. 正式全量实验请使用多卡分片（若多卡：`--shard-index i --shard-count N` 指向同一个 `--output` 目录）并始终加上 `--set runtime.resume=true` 以便断线续跑。
+6. 防截断与防 OOM 规则：预设已将 `generation.max_new_tokens` 设为 `8192`（简单题遇 EOS 会提前停止），**禁止私自把 `max_new_tokens` 调小（如改回 2048）以免造成大量被截断答案**。若遇到 CUDA OOM，仅允许依次调整：`--set generation.max_pixels=2097152`（或 `1048576`）或放宽 `diag.attn_every=64`，并在最终汇报中明确写明改动了哪个参数。若跑完后发现 `summary_table.md` 中基线 `Trunc (%) > 10%`，需在汇报中醒目标注并建议是否提至 `16384`。若出现代码级 traceback，保留完整日志停止并反馈给算法开发组，不要私自魔改核心代码。
+7. 全部 shard 结束后，运行：
    `python -m vreason summarize diag --root <output_dir> --plots`
    检查 `<output_dir>/report/summary_table.md`、`<output_dir>/report/cases_review.md`、`<output_dir>/report/figures/` 与 `<output_dir>/report/hub_upload/MANIFEST.txt`。
-7. 验收通过后，参考 `hub_upload/MANIFEST.txt` 使用 `expctl.py upload` 上传 `< 10 MiB` 报告与核心图至 Hub（大文件 `records*.jsonl` 与 `spatial_maps/` 保留在服务器 `shared-data/`），并将 `summary_table.md` 的核心结论与观察到的异常回复给我。
+8. 验收通过后，参考 `hub_upload/MANIFEST.txt` 使用 `expctl.py upload` 上传 `< 10 MiB` 报告与核心图至 Hub（大文件 `records*.jsonl` 与 `spatial_maps/` 保留在服务器 `shared-data/`），并将 `summary_table.md` 的核心结论与观察到的异常回复给我。
 ```

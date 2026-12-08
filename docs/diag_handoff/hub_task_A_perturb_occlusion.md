@@ -19,7 +19,7 @@
 
 ## 标准执行命令
 
-### 1. 冒烟验证（必做）
+### 1. 冒烟验证（必做，约 2 分钟）
 ```bash
 python -m vreason run diag_perturb --model Qwen3-VL-8B-Thinking \
   --output results/smoke_diag_a --gpu 0 \
@@ -27,7 +27,21 @@ python -m vreason run diag_perturb --model Qwen3-VL-8B-Thinking \
 python -m vreason summarize diag --root results/smoke_diag_a --plots
 ```
 
-### 2. 正式运行（支持多卡分片 + `--set runtime.resume=true`）
+### 2. 小规模 Pilot 定标（实验组执行，算法组远程看图确认；复用断点零浪费）
+> 由于算法组无 GPU，请先在首个基准前 30 题上跑 Pilot 并出图，发给算法组远程确认：
+> - `report/figures/spatial_overlays/` 中 `saliency_mask_30` 是否准确遮挡了问题关键区域（若定位偏散，算法组将指示是否改用 `diag.saliency_method=edge`）；
+> - `no_image` / `gaussian_noise` 的 `Trunc (%)` 与 `Issue-Aware (%)` 检出是否合理。
+> 确认无需调参后，步骤 3 保持 `--set runtime.resume=true` 即可直接续跑剩余题目，前 30 题不重跑。
+
+```bash
+python -m vreason run diag_perturb --model Qwen3-VL-8B-Thinking \
+  --output results/diag_a_vstar --gpu 0 \
+  --config configs/diag/exp_a_perturb_occlusion.json \
+  --set dataset.max_samples=30 runtime.resume=true
+python -m vreason summarize diag --root results/diag_a_vstar --plots
+```
+
+### 3. 正式全量运行（支持多卡分片 + `--set runtime.resume=true`）
 ```bash
 # V*Bench 全量
 python -m vreason run diag_perturb --model Qwen3-VL-8B-Thinking \
@@ -49,7 +63,7 @@ python -m vreason run diag_perturb --model Qwen3-VL-8B-Thinking \
         runtime.resume=true
 ```
 
-### 3. 一键汇总与出图
+### 4. 一键汇总与出图
 ```bash
 python -m vreason summarize diag --root results/diag_a_vstar --plots
 python -m vreason summarize diag --root results/diag_a_hrbench --plots
