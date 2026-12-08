@@ -1,0 +1,59 @@
+## 背景与诊断假设
+
+如果长思维链性能退步源于“初始视觉 token 数量在长上下文中占比过低、容易被文本稀释”，那么在**输入端直接把同一张图重复 $K \in \{1, 2, 3, 5\}$ 次作为多份 vision embedding 输入**（实验 4），能否显著提升视觉注意力总量与准确率？同时，通过浅/中/深层分区注意力及**逐副本注意力统计（`image_orig_per_copy`）**（实验 9），我们可以检验模型究竟是均匀吸收了多份副本，还是存在强烈的位置偏置（如只看第一份或最后一份）。
+
+## 执行模型与数据集
+
+- **模型**：`Qwen3-VL-8B-Thinking`
+- **基准**：`V*Bench`（191 全量）、`HRBench-8K`（200 抽样）、`MathVista_MINI`（200 对照）
+- **测试条件**：`repeat_1`（基线）、`repeat_2`、`repeat_3`、`repeat_5`
+- **代码分支**：`Vision-Reasoning-is-all-your-need` 分支 `feat/diagnostic-experiments`
+- **详细操作手册**：`docs/diag_handoff/EXPERIMENT_GROUP_GUIDE.md`
+
+## 标准执行命令
+
+### 1. 冒烟验证（必做）
+```bash
+python -m vreason run diag_repeat --model Qwen3-VL-8B-Thinking \
+  --output results/smoke_diag_b --gpu 0 \
+  --config configs/diag/exp_b_repeat_image.json --set runtime.smoke=true
+python -m vreason summarize diag --root results/smoke_diag_b --plots
+```
+
+### 2. 正式运行
+```bash
+# V*Bench 全量
+python -m vreason run diag_repeat --model Qwen3-VL-8B-Thinking \
+  --output results/diag_b_vstar --gpu 0 \
+  --config configs/diag/exp_b_repeat_image.json --set runtime.resume=true
+
+# HRBench-8K (200 题，注意 repeat_5 会使视觉 token 翻 5 倍，默认已设 max_pixels=2097152)
+python -m vreason run diag_repeat --model Qwen3-VL-8B-Thinking \
+  --output results/diag_b_hrbench --gpu 0 \
+  --config configs/diag/exp_b_repeat_image.json \
+  --set diag.benchmark=hrbench dataset.subset=HRBench8K dataset.max_samples=200 \
+        diag.shuffle_samples=true runtime.resume=true
+
+# MathVista_MINI (200 题)
+python -m vreason run diag_repeat --model Qwen3-VL-8B-Thinking \
+  --output results/diag_b_mathvista --gpu 0 \
+  --config configs/diag/exp_b_repeat_image.json \
+  --set diag.benchmark=mathvista_orig dataset.subset=MathVista_MINI dataset.max_samples=200 \
+        generation.max_new_tokens=4096 runtime.resume=true
+```
+
+### 3. 一键汇总与出图（含专属 `repeat_copy_attention.png`）
+```bash
+python -m vreason summarize diag --root results/diag_b_vstar --plots
+python -m vreason summarize diag --root results/diag_b_hrbench --plots
+python -m vreason summarize diag --root results/diag_b_mathvista --plots
+```
+
+## 可调参数说明
+- 若 `repeat_5` 在高分辨率图上 OOM，可下调 `--set generation.max_pixels=1048576`（同时确保 `repeat_1/2/3/5` 在同一次运行中使用完全相同的 `max_pixels` 以保证公平对照！）。
+- 如需追加更多重复次数，可覆盖 `--set 'diag.repeat_counts=[1,2,3,5,8]'`。
+
+## 交付与验收标准
+1. 检查 `report/summary_table.md` 中 `Attention partition normalization check: PASS`。
+2. 确认 `report/figures/repeat_copy_attention.png` 正常展示 Copy 1..K 在浅/中/深层的注意力分布。
+3. 使用 `expctl.py upload` 上传 `report/hub_upload/`（`< 10 MiB`）至本实验 `results/`；大文件留存 `shared-data/`。

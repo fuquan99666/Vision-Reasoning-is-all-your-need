@@ -187,6 +187,13 @@ killed writer leaves it behind; all complete lines are still validated.
 | `reimage` | request + capture | re-append `I_b` before/after `P` or in a new user turn |
 | `attention_floor` | attention transform | per-head dynamic image-attention floor |
 | `attention_amplify` | attention transform | multiply image attention by `alpha` |
+| `diag_perturb` | diagnostics (Exp 2-3) | clean / no-image / Gaussian noise / random & saliency occlusion |
+| `diag_repeat` | diagnostics (Exp 4) | repeat input image 1/2/3/5x with per-copy attention |
+| `diag_inject` | diagnostics (Exp 5-8) | periodic text / vision / combo / random-token injection |
+
+For the `Qwen3-VL-8B-Thinking` diagnostic suite (benchmarks `V*Bench`, `HRBench-8K`, `MathVista_MINI`, multi-depth region & 2D spatial attention tracing, and one-click plotting), see:
+- [docs/diag_handoff/EXPERIMENT_GROUP_GUIDE.md](docs/diag_handoff/EXPERIMENT_GROUP_GUIDE.md)
+- [docs/diag_handoff/DATASET_AND_OUTPUT_INTERFACE.md](docs/diag_handoff/DATASET_AND_OUTPUT_INTERFACE.md)
 
 The three attention/intervention methods hook Qwen's eager attention path.
 The algorithms live in `methods/`; VisualSwap-specific data, prompts and
