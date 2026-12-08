@@ -2,7 +2,7 @@
 
 > **适用分支**：`feat/diagnostic-experiments`
 > **目标模型**：`Qwen3-VL-8B-Thinking`
-> **核心基准**：`V*Bench`（细粒度感知）、`HRBench-8K`（高分辨率感知）、`MathVista_MINI`（视觉数学对照）
+> **推荐核心基准（可按需自行替换）**：`V*Bench`（191，细粒度感知）+ `HRBench-8K`（200，高分辨率感知）+ `MathVista_MINI`（200，视觉数学对照）；**实验组可根据卡上现成数据自行修改评测集，但尽量参照 `191 + 200 + 200` 的规模与“感知 + 高分/空间 + 数学对照”配比来测**
 > **数据与代码接口文档**：见 [DATASET_AND_OUTPUT_INTERFACE.md](./DATASET_AND_OUTPUT_INTERFACE.md)
 
 ---
@@ -25,15 +25,28 @@ python -m vreason list        # 应能看到 diag_perturb / diag_repeat / diag_i
 export VREASON_ROOT=/path/to/root_containing_models_data_results
 ```
 
-### 1.2 三个核心 Benchmark 的数据放置位置
+### 1.2 推荐基准与自行切换评测集说明
 
-默认自动搜索路径（也可以直接用 `--set diag.data_path=/绝对路径` 指定，无需挪文件）：
+> **数据集选择原则（重要）**：目前测试集未做硬性锁死，**实验组完全可以根据服务器现成数据或关注方向自行修改测试集**（通过 `--set diag.benchmark=tsv` 或 `jsonl` 加 `diag.data_path=...` 一键接入任意 VLMEvalKit TSV / Parquet / JSONL 数据集，如 `BLINK`、`MMVP`、`CV-Bench`、`MathVerse`、`MMMU-Pro` 等）。
+> 但为了保证任务包 A / B / C 之间可横向对比且具备统计检验效力，**请尽量参照推荐的 `191 + 200 + 200` 配比与样本规模来测**（即约 200 题细粒度感知 + 约 200 题高分辨率/空间感知 + 约 200 题数学/学科推理对照；若替换了具体数据集，也建议保持每类 ~200 题并在汇报中注明实际使用的数据集与抽样方式）。
+
+推荐三基准的默认自动搜索路径（也可以直接用 `--set diag.data_path=/绝对路径` 指定，无需挪文件）：
 
 | `diag.benchmark` | 推荐默认路径（相对 `VREASON_ROOT/data/`） | 支持的原始格式 |
 | :--- | :--- | :--- |
 | `vstar` | `data/vstar/VStarBench.tsv` 或 `data/vstar/test_questions.jsonl`（同目录含图片子文件夹） | VLMEvalKit TSV / HF JSONL / Parquet |
 | `hrbench` | `data/hrbench/HRBench8K.tsv` 或 `data/hrbench/HRBench4K.tsv` 或目录内 `.parquet` | VLMEvalKit TSV / HF Parquet |
 | `mathvista_orig` | `data/visualswap_orig/MathVista_MINI.tsv`（已有 VisualSwap 原图 TSV，零额外下载） | VLMEvalKit TSV |
+| `tsv` / `jsonl`（自定义替换） | 通过 `--set diag.data_path=/path/to/your_bench.tsv` 指定任意自定义数据集 | 任意 VLMEvalKit TSV / Parquet / JSONL |
+
+**自行切换其他数据集的示例**（例如改测 `MMVP.tsv` 或自定义 `my_bench.jsonl`）：
+
+```bash
+python -m vreason run diag_perturb --model Qwen3-VL-8B-Thinking \
+  --output results/diag_a_mmvp --gpu 0 \
+  --config configs/diag/exp_a_perturb_occlusion.json \
+  --set diag.benchmark=tsv diag.data_path=/path/to/MMVP.tsv dataset.max_samples=200 diag.shuffle_samples=true
+```
 
 ### 1.3 必跑：2 分钟单卡冒烟测试（Smoke Test）
 
@@ -174,10 +187,10 @@ python -m vreason summarize diag --root results/diag_c_vstar --plots
 3. **遮挡显著性肉眼抽查（实验 3）**：打开 `report/figures/spatial_overlays/`，确认 `saliency_mask_30` 确实遮到了问题目标物体，而非背景角落（对几何/白底黑线图如 `MathVista`，同步抽查 `self_attn` vs `edge` 哪个定位更准）。
 
 ### 阶段 2：实验组并行放量（Hub 任务包 A / B / C）
-阶段 1 定标参数确认后，在 `vthub` 上分发 **3 个独立任务包**，由实验组同学并行认领：
-- **任务包 A**：`diag_perturb`（`V*Bench` 191 + `HRBench-8K` 200 + `MathVista_MINI` 200）
-- **任务包 B**：`diag_repeat`（`V*Bench` 191 + `HRBench-8K` 200 + `MathVista_MINI` 200）
-- **任务包 C**：`diag_inject`（按阶段 1 定标的 `inject_interval`，跑 `V*Bench` 191 + `HRBench-8K` 200 + `MathVista_MINI` 200）
+阶段 1 定标参数确认后，在 `vthub` 上分发 **3 个独立任务包**，由实验组同学并行认领（数据集可按服务器现成资源自行替换/增补，尽量保持 `191 + 200 + 200` 的三类配比与样本量，并在上传结果时写明实际数据集）：
+- **任务包 A**：`diag_perturb`（推荐参照 `V*Bench` 191 + `HRBench-8K` 200 + `MathVista_MINI` 200）
+- **任务包 B**：`diag_repeat`（推荐参照 `V*Bench` 191 + `HRBench-8K` 200 + `MathVista_MINI` 200）
+- **任务包 C**：`diag_inject`（按阶段 1 定标的 `inject_interval`，推荐参照 `V*Bench` 191 + `HRBench-8K` 200 + `MathVista_MINI` 200）
 
 ---
 
@@ -235,7 +248,7 @@ results/<你的输出目录>/
 - Hub 实验 ID：<EXP_ID>
 - 任务包：<TASK_PACK>（A=diag_perturb / B=diag_repeat / C=diag_inject）
 - 目标模型：Qwen3-VL-8B-Thinking
-- 目标基准：<BENCHMARK>（vstar / hrbench / mathvista_orig），数据路径：<DATA_PATH_OR_AUTO>
+- 目标基准：<BENCHMARK>（推荐参照 V*Bench 191 + HRBench-8K 200 + MathVista_MINI 200；如服务器无对应数据可自行通过 diag.benchmark=tsv|jsonl 和 diag.data_path 替换为同类基准并尽量保持约 200 题规模），数据路径：<DATA_PATH_OR_AUTO>
 - 可用 GPU：<GPU_IDS>（例如 0 或 0,1,2,3）
 - 输出目录：results/<EXP_ID>_<BENCHMARK>
 

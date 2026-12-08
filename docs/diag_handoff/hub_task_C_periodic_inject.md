@@ -16,7 +16,9 @@
 ## 执行模型与数据集
 
 - **模型**：`Qwen3-VL-8B-Thinking`
-- **基准**：`V*Bench`（191 全量）、`HRBench-8K`（200 抽样）、`MathVista_MINI`（200 对照）
+- **基准（可自行修改，但尽量参照 `191 + 200 + 200` 配比）**：
+  - 推荐默认参照：`V*Bench`（191 全量）+ `HRBench-8K`（200 抽样）+ `MathVista_MINI`（200 对照）。
+  - **允许自行调整**：实验组可根据服务器现成数据自行替换或增补其他评测集（使用 `--set diag.benchmark=tsv|jsonl diag.data_path=/path/to/file` 一键切换，无需改代码），但尽量参照 **`191 + 200 + 200`** 的规模与三类配比来测，并在结果说明中注明实际使用的数据集与样本数。
 - **代码分支**：`Vision-Reasoning-is-all-your-need` 分支 `feat/diagnostic-experiments`
 - **详细操作手册**：`docs/diag_handoff/EXPERIMENT_GROUP_GUIDE.md`
 
