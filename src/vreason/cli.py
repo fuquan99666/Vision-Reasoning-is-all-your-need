@@ -99,7 +99,10 @@ def cmd_summarize(args) -> None:
 
     try:
         root = str(_resolve_output(args.root)) if args.root else None
-        cfg = load_summary_config(args.config, parse_overrides(args.set), root=root)
+        overrides = parse_overrides(args.set)
+        if getattr(args, "plots", False):
+            overrides["plots"] = True
+        cfg = load_summary_config(args.config, overrides, root=root)
     except ConfigError as exc:
         raise SystemExit(str(exc)) from exc
     fn = get_analysis(args.kind)
@@ -148,6 +151,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("kind")
     p.add_argument("--root", help="results directory (default depends on kind)")
     p.add_argument("--json", help="write the summary dict to this JSON file")
+    p.add_argument("--plots", action="store_true",
+                   help="also generate visualization PNGs and Hub upload bundle (supported by diag)")
     p.add_argument("--config", help="JSON summary config file")
     p.add_argument("--set", nargs="*", default=[], help="key=value overrides")
     p.set_defaults(func=cmd_summarize)

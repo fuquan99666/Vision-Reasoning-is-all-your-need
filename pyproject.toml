@@ -20,6 +20,9 @@ core = [
   "Pillow>=10",
   "scipy>=1.11",
 ]
+viz = [
+  "matplotlib>=3.8",
+]
 # Exact versions used for the reported experiments; see requirements.txt.
 gpu = [
   "torch==2.8.0",

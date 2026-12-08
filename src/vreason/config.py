@@ -131,6 +131,9 @@ class SummaryConfig:
     root: str | None = None
     models: tuple[str, ...] | None = None
     paper: bool = True
+    plots: bool = False
+    max_cases: int = 8
+    max_spatial_plots: int = 6
 
 
 _CORE_FIELD_NAMES = tuple(

@@ -18,6 +18,9 @@ METHOD_MODULES = {
     "reimage": "vreason.methods.reimage",
     "attention_floor": "vreason.methods.attention_floor",
     "attention_amplify": "vreason.methods.attention_amplify",
+    "diag_perturb": "vreason.diagnostics.methods",
+    "diag_repeat": "vreason.diagnostics.methods",
+    "diag_inject": "vreason.diagnostics.methods",
 }
 
 METHOD_DESCRIPTIONS = {
@@ -27,6 +30,9 @@ METHOD_DESCRIPTIONS = {
     "reimage": "Re-append I_b before/after P or in a new user turn; capture both spans.",
     "attention_floor": "Per-head dynamic image-attention floor during probe decoding.",
     "attention_amplify": "Multiply image attention by alpha during probe decoding.",
+    "diag_perturb": "Diagnostics Exp 2-3: clean / no-image / Gaussian noise / random & saliency occlusion.",
+    "diag_repeat": "Diagnostics Exp 4: repeat input image 1/2/3/5x with multi-depth attention trace.",
+    "diag_inject": "Diagnostics Exp 5-8: periodic text / vision / combo / random-token injection.",
 }
 
 
