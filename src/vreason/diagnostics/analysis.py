@@ -138,6 +138,21 @@ def summarize_records(records: list[dict[str, Any]]) -> tuple[dict[str, Any], di
         aware_rate = float(np.mean([bool(r.get("issue_aware", False)) for r in recs])) * 100.0 if n else 0.0
         unparsed_rate = float(np.mean([r.get("pred") is None for r in recs])) * 100.0 if n else 0.0
         mean_inj = float(np.mean([int(r.get("n_injections", 0)) for r in recs])) if n else 0.0
+        interval_inj = sum(
+            1 for r in recs for ev in (r.get("injection_events") or [])
+            if ev.get("trigger", "interval") != "think_end_fallback"
+        )
+        fallback_inj = sum(
+            1 for r in recs for ev in (r.get("injection_events") or [])
+            if ev.get("trigger") == "think_end_fallback"
+        )
+        fallback_rate = (
+            float(np.mean([
+                any(ev.get("trigger") == "think_end_fallback" for ev in (r.get("injection_events") or []))
+                for r in recs
+            ])) * 100.0
+            if n else 0.0
+        )
         mean_s = float(np.mean([float(r.get("elapsed_s", 0.0)) for r in recs])) if n else 0.0
 
         delta_vs_base: float | None = None
@@ -182,6 +197,9 @@ def summarize_records(records: list[dict[str, Any]]) -> tuple[dict[str, Any], di
             "issue_aware_rate": round(aware_rate, 1),
             "unparsed_rate": round(unparsed_rate, 1),
             "mean_injections": round(mean_inj, 2),
+            "interval_injections": interval_inj,
+            "think_end_fallback_injections": fallback_inj,
+            "think_end_fallback_rate": round(fallback_rate, 1),
             "mean_elapsed_s": round(mean_s, 2),
             "category_accuracy": cat_acc,
             "attention": _aggregate_attention(recs),
@@ -214,7 +232,7 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
         "",
         "## 1. Accuracy, Reasoning Length & Issue Awareness",
         "",
-        "| Condition | n | Acc (%) | Δ vs Base | Rescued / Hurt | McNemar p | Mean Tok | Trunc (%) | Issue-Aware (%) | Mean Inj | Time/Sample (s) |",
+        "| Condition | n | Acc (%) | Δ vs Base | Rescued / Hurt | McNemar p | Mean Tok | Trunc (%) | Issue-Aware (%) | Lookbacks (int / pre-think) | Time/Sample (s) |",
         "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
     for c in conds:
@@ -222,10 +240,14 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
         delta_s = "—" if r["delta_vs_base"] is None else f"{r['delta_vs_base']:+.2f}"
         rh_s = "—" if r["delta_vs_base"] is None else f"{r['rescued']} / {r['hurt']}"
         p_s = "—" if r["mcnemar_p"] is None else f"{r['mcnemar_p']:.4f}"
+        lb_s = (
+            f"{r['mean_injections']:.2f} ({r['interval_injections']} / {r['think_end_fallback_injections']})"
+            if r["mean_injections"] > 0 else "0"
+        )
         lines.append(
             f"| `{c}` | {r['n']} | **{r['accuracy']:.2f}** | {delta_s} | {rh_s} | {p_s} | "
             f"{r['mean_tokens']:.1f} | {r['truncated_rate']:.1f} | {r['issue_aware_rate']:.1f} | "
-            f"{r['mean_injections']:.2f} | {r['mean_elapsed_s']:.2f} |"
+            f"{lb_s} | {r['mean_elapsed_s']:.2f} |"
         )
 
     # Category breakdown if available.

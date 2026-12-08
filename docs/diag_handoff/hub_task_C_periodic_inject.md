@@ -1,17 +1,20 @@
 ## 背景与诊断假设
 
-此前在 VisualSwap 上单次反思点 `reimage` 带来显著提升，但常规 CoT 推理中尚不清楚**周期性中断注入**究竟哪部分起了作用。本任务在同一套增量 KV-Cache 引擎（严格维护 Qwen3-VL 3D MRoPE 与 DeepStack 通道）下对比 6 组严格配对条件：
-1. `baseline`：原始单轮 Thinking 推理；
-2. `periodic_text`（实验 5）：在 `</think>` 前每隔 `interval` 个 token 注入 `"\nWait, let me check the image again.\n"`；
-3. `periodic_vision`（实验 6）：每隔 `interval` 个 token 注入缓存的原图 vision embedding + DeepStack 特征；
-4. `periodic_vision_text`（实验 7）：每隔 `interval` 个 token 注入 vision embedding + 反思文本（默认 `vision_first`）；
-5. `periodic_random_gaussian`（实验 8 主对照）：注入**等长**且均值/方差与真实 vision embedding 严格匹配的连续高斯随机向量；
-6. `periodic_random_tokens`（实验 8 辅对照）：注入**等长**的随机词表离散 token。
+此前在 VisualSwap 上单次反思点 `reimage` 带来显著提升，但常规 CoT 推理中尚不清楚**定时/回看注入**究竟哪部分起了作用。本任务在同一套增量 KV-Cache 引擎（严格维护 Qwen3-VL 3D MRoPE 与 DeepStack 通道）下采用**双触发回看机制**：
+- **规则**：思考过程中每生成 **`512` tokens** 触发一次回看注入（上限 4 次）；若思考在**未达到 512 tokens 时准备结束（输出 `</think>`）且此前从未触发过回看**，则在 `</think>` 进入 KV Cache 前将其拦截并触发一次兜底回看（`trigger="think_end_fallback"`），让模型在 `<think>` 内复核图像后再正常给出最终答案。
 
-全条件同步执行浅/中/深层注意力采集（含每次注入前后 ±2 步强制采样，实验 9），用于直接判断增益来自“真正的视觉回看”还是“打断文本惯性/位置扰动”。
+严格配对对比 6 组条件：
+1. `baseline`：原始单轮 Thinking 推理；
+2. `periodic_text`（实验 5）：在回看点注入 `"\nWait, let me check the image again.\n"`；
+3. `periodic_vision`（实验 6）：在回看点注入缓存的原图 vision embedding + DeepStack 特征；
+4. `periodic_vision_text`（实验 7）：在回看点注入 vision embedding + 反思文本（默认 `vision_first`）；
+5. `periodic_random_gaussian`（实验 8 主对照）：在回看点注入**等长**且均值/方差与真实 vision embedding 严格匹配的连续高斯随机向量；
+6. `periodic_random_tokens`（实验 8 辅对照）：在回看点注入**等长**的随机词表离散 token。
+
+全条件同步执行浅/中/深层注意力采集（含每次回看前后 ±2 步强制采样，实验 9），并在所有可视化图中明确标出回看点（区分 `512t interval` 红虚线与 `pre-</think>` 紫点划线，且额外生成按 `Δstep = 0` 精确对齐的 `lookback_aligned_attention.png`）。
 
 ## 执行前注意（算法组 Pilot 定标）
-> 正式在全量 3 个数据集放量前，请先确认算法组在 `V*Bench` 前 40 题上定标的 `diag.inject_interval`（默认 `128`，若模型平均思考较短可能下调至 `64` 或 `96`）与 `diag.vision_text_order`（默认 `vision_first`）。
+> 正式在全量数据集放量前，建议先确认算法组在 `V*Bench` 前 40 题上的 Pilot 结果（检查 `512` token 周期触发与 `pre-</think>` 兜底触发的比例、以及 `vision_first` 效果）。
 
 ## 执行模型与数据集
 
@@ -63,12 +66,13 @@ python -m vreason summarize diag --root results/diag_c_mathvista --plots
 
 ## 可调参数与防截断提醒（按算法组后续消融需要）
 - **⚠️ 防截断（重要）**：周期性注入会自然拉长思考过程，预设已统一设置 `generation.max_new_tokens=8192`（遇 EOS 会自动提前结束），**请勿随意调小此上限**；若汇总表中出现 `Trunc (%) > 10%`，建议进一步升至 `16384` 重测，避免大量答案被截断。
-- `diag.inject_interval`：默认 `128`，可扫 `64 / 128 / 256`
+- `diag.inject_interval`：默认 **`512`**，可按需消融 `256 / 512 / 1024`
+- `diag.inject_on_think_end_if_none`：默认 **`true`**（未满 512 tokens 即闭合 `</think>` 时拦截触发一次兜底回看）
 - `diag.max_injections`：默认 `4`，可扫 `2 / 4 / 6`
 - `diag.vision_text_order`：默认 `"vision_first"`，可消融 `"text_first"`
 - `diag.random_embed_scale`：默认 `1.0`；`diag.random_embed_deepstack`：默认 `false`；`diag.random_embed_3d_pos`：默认 `false`
 
 ## 交付与验收标准
-1. 检查 `report/summary_table.md` 中 `Attention partition normalization check: PASS`、各干预条件的 `Mean Inj > 0`，并核查 `Trunc (%)` 未出现大面积截断。
-2. 重点检查 `report/figures/image_attention_by_condition.png`、`attention_region_evolution.png`（确认注入虚线处注意力峰谷变化）与 `cases_review.md`（查看带 `[INJECT #...]` 标记的救回/伤害样例）。
+1. 检查 `report/summary_table.md` 中 `Attention partition normalization check: PASS`、`Lookbacks (int / pre-think)` 统计正常，并核查 `Trunc (%)` 未出现大面积截断。
+2. 重点检查 `report/figures/lookback_aligned_attention.png`（Δstep=0 精确回看点对齐图）、`image_attention_by_condition.png`、`attention_region_evolution.png`（确认 512t 红虚线与 `pre-</think>` 紫点划线标注清晰）、`spatial_overlays/*.png`（核对回看前后帧）与 `cases_review.md`（查看带 `[LOOKBACK #...]` 标记的救回/伤害样例）。
 3. 使用 `expctl.py upload` 上传 `report/hub_upload/`（`< 10 MiB`）至本实验 `results/`；大文件留存 `shared-data/`。

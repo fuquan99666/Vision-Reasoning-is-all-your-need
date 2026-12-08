@@ -21,8 +21,9 @@
       "periodic_random_gaussian",
       "periodic_random_tokens"
     ],
-    "inject_interval": 128,
+    "inject_interval": 512,
     "max_injections": 4,
+    "inject_on_think_end_if_none": true,
     "inject_prompt": "\nWait, let me check the image again.\n",
     "vision_text_order": "vision_first",
     "inject_before_think_end_only": true,

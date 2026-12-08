@@ -497,6 +497,7 @@ class DiagInjectMethod(BaseMethod):
                         extra={
                             "inject_interval": diag.inject_interval,
                             "max_injections": diag.max_injections,
+                            "inject_on_think_end_if_none": diag.inject_on_think_end_if_none,
                             "vision_text_order": diag.vision_text_order,
                         },
                     )

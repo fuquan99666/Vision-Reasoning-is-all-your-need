@@ -60,14 +60,70 @@ def _bin_curve(trace: list[dict[str, Any]], band: str, key: str, n_bins: int = 2
     return np.interp(grid, xs, ys)
 
 
-def _mean_injection_positions(records: list[dict[str, Any]]) -> list[float]:
-    by_idx: dict[int, list[float]] = {}
+def _mean_injection_positions_by_trigger(
+    records: list[dict[str, Any]],
+) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+    """Return ``(interval_marks, think_end_marks)`` where each item is ``(norm_prog, mean_step)``."""
+    by_interval: dict[int, list[tuple[float, float]]] = {}
+    by_fallback: list[tuple[float, float]] = []
     for rec in records:
         tot = max(int(rec.get("generated_tokens") or 1), 1)
         for ev in rec.get("injection_events") or []:
-            idx = int(ev.get("injection_idx", 0))
-            by_idx.setdefault(idx, []).append(min(1.0, float(ev.get("step", 0)) / float(tot)))
-    return [float(np.mean(by_idx[k])) for k in sorted(by_idx)]
+            step = float(ev.get("step", 0))
+            prog = min(1.0, step / float(tot))
+            trig = str(ev.get("trigger") or "interval")
+            if trig == "think_end_fallback":
+                by_fallback.append((prog, step))
+            else:
+                idx = int(ev.get("injection_idx", 0))
+                by_interval.setdefault(idx, []).append((prog, step))
+
+    interval_marks = [
+        (float(np.mean([p for p, _ in by_interval[k]])), float(np.mean([s for _, s in by_interval[k]])))
+        for k in sorted(by_interval)
+    ]
+    fallback_marks = (
+        [(float(np.mean([p for p, _ in by_fallback])), float(np.mean([s for _, s in by_fallback])))]
+        if by_fallback else []
+    )
+    return interval_marks, fallback_marks
+
+
+def _draw_lookback_vlines(
+    ax,
+    interval_marks: list[tuple[float, float]],
+    fallback_marks: list[tuple[float, float]],
+    *,
+    show_labels: bool = True,
+    add_legend_labels: bool = False,
+) -> None:
+    """Draw clearly labeled vertical markers for 512t-interval and pre-</think> lookbacks."""
+    ymin, ymax = ax.get_ylim()
+    y_top = ymax - (ymax - ymin) * 0.04 if ymax > ymin else 1.0
+    for idx, (prog, mstep) in enumerate(interval_marks):
+        x_pct = prog * 100.0
+        ax.axvline(
+            x_pct, color="#c0392b", linestyle="--", linewidth=1.2, alpha=0.82,
+            label=("Lookback (interval)" if (add_legend_labels and idx == 0) else None),
+        )
+        if show_labels:
+            ax.text(
+                x_pct + 0.8, y_top, f"LB#{idx + 1}\n(~{mstep:.0f}t)",
+                color="#c0392b", fontsize=6.5, va="top", ha="left", fontweight="bold",
+                bbox={"boxstyle": "round,pad=0.15", "facecolor": "white", "alpha": 0.72, "edgecolor": "none"},
+            )
+    for idx, (prog, mstep) in enumerate(fallback_marks):
+        x_pct = prog * 100.0
+        ax.axvline(
+            x_pct, color="#8e44ad", linestyle="-.", linewidth=1.25, alpha=0.85,
+            label=("Lookback (pre-</think>)" if (add_legend_labels and idx == 0) else None),
+        )
+        if show_labels:
+            ax.text(
+                x_pct - 0.8, y_top, f"pre-</think>\n(~{mstep:.0f}t)",
+                color="#8e44ad", fontsize=6.5, va="top", ha="right", fontweight="bold",
+                bbox={"boxstyle": "round,pad=0.15", "facecolor": "white", "alpha": 0.72, "edgecolor": "none"},
+            )
 
 
 def plot_accuracy_and_length(
@@ -155,7 +211,11 @@ def plot_image_attention_by_condition(
     fig, axes = plt.subplots(1, 3, figsize=(14.5, 4.2), dpi=160, sharey=False)
     any_data = False
 
-    for ax, band in zip(axes, DEPTH_BANDS):
+    # Collect pooled lookback marks across intervention conditions for clear reference lines.
+    all_inj_recs = [r for c in cond_order for r in by_cond.get(c, []) if r.get("injection_events")]
+    int_marks, fb_marks = _mean_injection_positions_by_trigger(all_inj_recs)
+
+    for ax_idx, (ax, band) in enumerate(zip(axes, DEPTH_BANDS)):
         for cond in cond_order:
             curves = []
             for rec in by_cond.get(cond, []):
@@ -167,6 +227,12 @@ def plot_image_attention_by_condition(
             any_data = True
             mean_c = np.mean(curves, axis=0) * 100.0
             ax.plot(grid, mean_c, marker="o", markersize=2.8, linewidth=1.6, label=cond)
+        if any_data and (int_marks or fb_marks):
+            _draw_lookback_vlines(
+                ax, int_marks, fb_marks,
+                show_labels=(ax_idx == 0),
+                add_legend_labels=(ax_idx == len(DEPTH_BANDS) - 1),
+            )
         ax.set_title(f"{band.capitalize()} Layers: Total Image Attention")
         ax.set_xlabel("Normalized Generation Progress (%)")
         ax.set_ylabel("Attention Mass (%)")
@@ -211,7 +277,7 @@ def plot_attention_region_evolution(
 
     for col, cond in enumerate(shown):
         recs = by_cond.get(cond, [])
-        inj_pos = _mean_injection_positions(recs)
+        int_marks, fb_marks = _mean_injection_positions_by_trigger(recs)
         for row, band in enumerate(DEPTH_BANDS):
             ax = axes[row][col]
             for key, label, color in REGION_PLOT_ORDER:
@@ -227,8 +293,12 @@ def plot_attention_region_evolution(
                     continue
                 ls = "--" if key == "cot" else "-"
                 ax.plot(grid, mean_c, label=label, color=color, linestyle=ls, linewidth=1.5)
-            for ip in inj_pos:
-                ax.axvline(ip * 100.0, color="#666666", linestyle=":", linewidth=1.0, alpha=0.8)
+            if int_marks or fb_marks:
+                _draw_lookback_vlines(
+                    ax, int_marks, fb_marks,
+                    show_labels=(row == 0),
+                    add_legend_labels=(row == 0),
+                )
             if row == 0:
                 ax.set_title(cond, fontsize=9.5, fontweight="bold")
             if col == 0:
@@ -344,6 +414,94 @@ def plot_repeat_copy_attention(
     return out_path
 
 
+def plot_lookback_aligned_attention(
+    by_cond: dict[str, list[dict[str, Any]]],
+    cond_order: list[str],
+    out_path: Path,
+    pre_window: int = 64,
+    post_window: int = 96,
+    bin_size: int = 8,
+) -> Path | None:
+    """Align attention traces around the exact lookback point (Δstep = 0).
+
+    Eliminates temporal smearing when different samples trigger lookback at
+    different steps (e.g., 512t interval vs. pre-</think> fallback).
+    """
+    plt = _import_plt()
+    inj_conds = [
+        c for c in cond_order
+        if any(r.get("injection_events") and r.get("attention_trace") for r in by_cond.get(c, []))
+    ]
+    if not inj_conds:
+        return None
+
+    edges = np.arange(-pre_window, post_window + bin_size, bin_size, dtype=float)
+    centers = 0.5 * (edges[:-1] + edges[1:])
+    fig, axes = plt.subplots(1, 3, figsize=(15.0, 4.4), dpi=160, sharey=False)
+
+    n_interval_total = 0
+    n_fallback_total = 0
+    for c in inj_conds:
+        for r in by_cond.get(c, []):
+            for ev in r.get("injection_events") or []:
+                if ev.get("trigger") == "think_end_fallback":
+                    n_fallback_total += 1
+                else:
+                    n_interval_total += 1
+
+    any_plotted = False
+    for ax_idx, (ax, band) in enumerate(zip(axes, DEPTH_BANDS)):
+        for cond in inj_conds:
+            buckets: list[list[float]] = [[] for _ in range(len(centers))]
+            for rec in by_cond.get(cond, []):
+                trace = rec.get("attention_trace") or []
+                events = rec.get("injection_events") or []
+                if not trace or not events:
+                    continue
+                for ev in events:
+                    ev_step = int(ev.get("step", 0))
+                    for pt in trace:
+                        b = pt.get(band)
+                        if not b or "total_image" not in b:
+                            continue
+                        delta = int(pt["step"]) - ev_step
+                        if -pre_window <= delta <= post_window:
+                            bi = int(np.clip((delta + pre_window) // bin_size, 0, len(centers) - 1))
+                            buckets[bi].append(float(b["total_image"]) * 100.0)
+            xs = [centers[i] for i, vals in enumerate(buckets) if vals]
+            ys = [float(np.mean(vals)) for vals in buckets if vals]
+            if xs:
+                any_plotted = True
+                ax.plot(xs, ys, marker="o", markersize=3.2, linewidth=1.7, label=cond)
+
+        ax.axvline(0.0, color="#c0392b", linestyle="--", linewidth=1.6, alpha=0.9,
+                   label=("Lookback Point (Δstep=0)" if ax_idx == 2 else None))
+        ax.axvspan(0.0, post_window, color="#f9ebea", alpha=0.35, zorder=0)
+        ymin, ymax = ax.get_ylim()
+        if ymax > ymin:
+            ax.text(2.0, ymax - (ymax - ymin) * 0.05, "Post-Lookback →",
+                    color="#c0392b", fontsize=7.5, fontweight="bold", va="top")
+        ax.set_title(f"{band.capitalize()} Layers: Lookback-Aligned")
+        ax.set_xlabel("Relative Step from Lookback (Δstep = step − lookback_step)")
+        ax.set_ylabel("Total Image Attention (%)")
+        ax.grid(True, linestyle=":", alpha=0.5)
+
+    if not any_plotted:
+        plt.close(fig)
+        return None
+
+    axes[-1].legend(loc="upper right", fontsize=7.5, framealpha=0.9)
+    fig.suptitle(
+        f"Image Attention Aligned at Exact Lookback Point (interval={n_interval_total}, pre-</think>={n_fallback_total})",
+        fontsize=10.5, fontweight="bold",
+    )
+    fig.tight_layout(rect=(0, 0, 1, 0.94))
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path)
+    plt.close(fig)
+    return out_path
+
+
 def _overlay_heatmap(rgb_arr: np.ndarray, grid_2d: np.ndarray, alpha: float = 0.52) -> np.ndarray:
     """Upsample a 2D attention grid to ``rgb_arr`` resolution and blend with inferno colormap."""
     plt = _import_plt()
@@ -398,18 +556,42 @@ def plot_spatial_overlay_grid(
 
     rgb_arr = np.asarray(rgb_img, dtype=np.uint8)
     n_snaps = maps.shape[0]
-    pick = (
-        np.linspace(0, n_snaps - 1, max_cols, dtype=int).tolist()
-        if n_snaps > max_cols else list(range(n_snaps))
-    )
-    # Deduplicate preserving order.
-    pick = list(dict.fromkeys(pick))
+    events = record.get("injection_events") or []
+
+    # Prioritize snapshots right around lookback points so lookback impact is immediately visible.
+    if n_snaps <= max_cols:
+        pick = list(range(n_snaps))
+    else:
+        priority: list[int] = [0]
+        for idx_s, ph in enumerate(phases):
+            if str(ph) in ("pre_lookback", "post_lookback", "post_inject"):
+                priority.append(idx_s)
+        priority.append(n_snaps - 1)
+        priority = list(dict.fromkeys(priority))
+        if len(priority) >= max_cols:
+            # Keep first, lookback points, and last up to max_cols.
+            pick = sorted(set([priority[0], *priority[1 : max_cols - 1], priority[-1]]))
+        else:
+            fill = np.linspace(0, n_snaps - 1, max_cols, dtype=int).tolist()
+            pick = list(dict.fromkeys(priority + fill))[:max_cols]
+            pick.sort()
+
+    def _lookback_col_title(step_val: int, phase_val: str) -> str:
+        for ev in events:
+            ev_step = int(ev.get("step", -999))
+            ev_idx = int(ev.get("injection_idx", 0)) + 1
+            trig_short = "pre-</think>" if ev.get("trigger") == "think_end_fallback" else "512t"
+            if phase_val == "pre_lookback" or step_val == ev_step - 1:
+                return f"step {step_val}\n(pre-LB#{ev_idx})"
+            if phase_val in ("post_lookback", "post_inject") and ev_step <= step_val <= ev_step + 4:
+                return f"step {step_val}\n(POST-LB#{ev_idx} {trig_short})"
+        return f"step {step_val}" + (f" ({phase_val})" if phase_val else "")
 
     plt = _import_plt()
     ncols = 1 + len(pick)
     fig, axes = plt.subplots(
         len(DEPTH_BANDS), ncols,
-        figsize=(3.0 * ncols, 2.8 * len(DEPTH_BANDS)),
+        figsize=(3.1 * ncols, 2.9 * len(DEPTH_BANDS)),
         dpi=140, squeeze=False,
     )
 
@@ -436,14 +618,22 @@ def plot_spatial_overlay_grid(
             ov = _overlay_heatmap(rgb_arr, maps[snap_i, row], alpha=0.55)
             ax.imshow(ov)
             if row == 0:
-                ph = str(phases[snap_i])
-                ax.set_title(f"step {int(steps[snap_i])}" + (f" ({ph})" if ph else ""), fontsize=8.5)
+                ax.set_title(_lookback_col_title(int(steps[snap_i]), str(phases[snap_i])), fontsize=8.0)
             ax.set_xticks([])
             ax.set_yticks([])
 
+    lb_desc = ""
+    if events:
+        parts = [
+            f"#{int(ev.get('injection_idx', 0)) + 1}@{int(ev.get('step', 0))}"
+            f"({'pre-</think>' if ev.get('trigger') == 'think_end_fallback' else 'interval'})"
+            for ev in events
+        ]
+        lb_desc = " | Lookbacks: " + ", ".join(parts)
+
     title = (
         f"{record.get('id')} | {record.get('condition')} | "
-        f"score={record.get('score')} pred={record.get('pred')} gold={record.get('gold')}"
+        f"score={record.get('score')} pred={record.get('pred')} gold={record.get('gold')}{lb_desc}"
     )
     fig.suptitle(title, fontsize=9.5, fontweight="bold")
     fig.tight_layout(rect=(0, 0, 1, 0.95))
@@ -482,6 +672,9 @@ def generate_all_plots(
     p5 = plot_repeat_copy_attention(summary_conds, cond_order, fig_dir / "repeat_copy_attention.png")
     if p5:
         created.append(p5)
+    p6 = plot_lookback_aligned_attention(by_cond, cond_order, fig_dir / "lookback_aligned_attention.png")
+    if p6:
+        created.append(p6)
 
     # Render spatial overlay grids for up to ``max_spatial_plots`` sample-condition pairs.
     spatial_dir = fig_dir / "spatial_overlays"

@@ -362,12 +362,15 @@ class Qwen3VLDiagnosticEngine:
         vision_cache: VisionCache | None,
         cfg,
         injection_idx: int,
+        step: int,
+        trigger: str,
     ) -> tuple[Any, Any, int, Any, list[Any] | None, list[int], str]:
         """Construct ``(inputs_embeds, position_ids, new_rope_pos, visual_pos_masks, deepstack, img_rel_indices, marker)``."""
         import torch
 
         diag = cfg.diag
         dtype = self._embed_tokens.weight.dtype
+        trig_tag = "pre-</think>" if trigger == "think_end_fallback" else f"interval@{diag.inject_interval}"
 
         def _embed_ids(ids: list[int]):
             t = torch.tensor([ids], dtype=torch.long, device=self.device)
@@ -380,7 +383,10 @@ class Qwen3VLDiagnosticEngine:
         if mode == "periodic_text":
             embeds = _embed_ids(prompt_ids)
             pos = make_1d_mrope_positions(next_rope_pos, len(prompt_ids), device=self.device)
-            marker = f"\n[INJECT #{injection_idx + 1} periodic_text ({len(prompt_ids)} tok)]\n{diag.inject_prompt}"
+            marker = (
+                f"\n[LOOKBACK #{injection_idx + 1} @step {step} ({trig_tag}) "
+                f"periodic_text ({len(prompt_ids)} tok)]\n{diag.inject_prompt}"
+            )
             return embeds, pos, next_rope_pos + len(prompt_ids), None, None, [], marker
 
         if vision_cache is None:
@@ -400,7 +406,10 @@ class Qwen3VLDiagnosticEngine:
             vis_mask = torch.zeros((1, chunk_len), dtype=torch.bool, device=self.device)
             vis_mask[0, 1 : 1 + n_img] = True
             img_rel = list(range(1, 1 + n_img))
-            marker = f"\n[INJECT #{injection_idx + 1} periodic_vision ({n_img} img tok)]\n"
+            marker = (
+                f"\n[LOOKBACK #{injection_idx + 1} @step {step} ({trig_tag}) "
+                f"periodic_vision ({n_img} img tok)]\n"
+            )
             return embeds, pos, new_pos, vis_mask, vision_cache.deepstack_embeds, img_rel, marker
 
         if mode == "periodic_vision_text":
@@ -430,7 +439,8 @@ class Qwen3VLDiagnosticEngine:
             vis_mask[0, img_offset : img_offset + n_img] = True
             img_rel = list(range(img_offset, img_offset + n_img))
             marker = (
-                f"\n[INJECT #{injection_idx + 1} periodic_vision_text:{diag.vision_text_order} "
+                f"\n[LOOKBACK #{injection_idx + 1} @step {step} ({trig_tag}) "
+                f"periodic_vision_text:{diag.vision_text_order} "
                 f"({n_img} img + {len(prompt_ids)} txt tok)]\n{diag.inject_prompt}"
             )
             return embeds, pos, new_pos, vis_mask, vision_cache.deepstack_embeds, img_rel, marker
@@ -464,7 +474,10 @@ class Qwen3VLDiagnosticEngine:
                     flt = feat.float().detach().cpu()
                     r = torch.randn(flt.shape, generator=g_d) * flt.std(dim=0, keepdim=True).clamp_min(1e-4) + flt.mean(dim=0, keepdim=True)
                     ds_rand.append(r.to(device=self.device, dtype=dtype))
-            marker = f"\n[INJECT #{injection_idx + 1} periodic_random_gaussian ({total_rand} tok)]\n"
+            marker = (
+                f"\n[LOOKBACK #{injection_idx + 1} @step {step} ({trig_tag}) "
+                f"periodic_random_gaussian ({total_rand} tok)]\n"
+            )
             return embeds, pos, new_pos, vis_mask, ds_rand, [], marker
 
         if mode == "periodic_random_tokens":
@@ -479,7 +492,10 @@ class Qwen3VLDiagnosticEngine:
                     rand_ids.append(cand)
             embeds = _embed_ids(rand_ids)
             pos = make_1d_mrope_positions(next_rope_pos, total_rand, device=self.device)
-            marker = f"\n[INJECT #{injection_idx + 1} periodic_random_tokens ({total_rand} tok)]\n"
+            marker = (
+                f"\n[LOOKBACK #{injection_idx + 1} @step {step} ({trig_tag}) "
+                f"periodic_random_tokens ({total_rand} tok)]\n"
+            )
             return embeds, pos, next_rope_pos + total_rand, None, None, [], marker
 
         raise ValueError(f"unknown periodic injection mode: {mode!r}")
@@ -630,6 +646,16 @@ class Qwen3VLDiagnosticEngine:
         sample_gen.manual_seed(int(diag.seed))
 
         think_end_str = cfg.model.think_end
+        think_end_token_id: int | None = None
+        if think_end_str:
+            cid = self.tokenizer.convert_tokens_to_ids(think_end_str) if hasattr(self.tokenizer, "convert_tokens_to_ids") else None
+            if isinstance(cid, int) and cid >= 0:
+                think_end_token_id = cid
+            else:
+                enc = self.tokenizer(think_end_str, add_special_tokens=False).input_ids
+                if len(enc) == 1:
+                    think_end_token_id = int(enc[0])
+
         generated_ids: list[int] = []
         annotated_parts: list[str] = []
         pending_ids: list[int] = []
@@ -642,6 +668,65 @@ class Qwen3VLDiagnosticEngine:
         injections_done = 0
         tokens_since_inject = 0
         spatial_interval = max(1, cap // max(1, diag.spatial_max_snapshots))
+
+        def _is_think_end_candidate(cand_tok: int) -> bool:
+            if not think_end_str:
+                return False
+            if think_end_token_id is not None:
+                return cand_tok == think_end_token_id
+            probe = self.tokenizer.decode(generated_ids[-15:] + [cand_tok], skip_special_tokens=False)
+            return think_end_str in probe
+
+        def _run_injection(step_idx: int, trigger: str, cur_rope: int, cur_kv: int, cur_past_kv):
+            nonlocal injections_done, tokens_since_inject
+            if pending_ids:
+                annotated_parts.append(_decode_keep_think(self.tokenizer, pending_ids))
+                pending_ids.clear()
+            (
+                inj_embeds,
+                inj_pos,
+                new_rope_pos,
+                vis_mask,
+                ds_embeds,
+                img_rel,
+                marker,
+            ) = self._build_injection_chunk(
+                mode=inject_mode,
+                next_rope_pos=cur_rope,
+                vision_cache=vision_cache,
+                cfg=cfg,
+                injection_idx=injections_done,
+                step=step_idx,
+                trigger=trigger,
+            )
+            chunk_len = int(inj_embeds.shape[1])
+            kv_start = cur_kv
+            if tracer is not None:
+                tracer.capture_active = False
+            logits_post, new_past_kv = self._forward_lm_chunk(
+                inputs_embeds=inj_embeds,
+                position_ids=inj_pos,
+                past_key_values=cur_past_kv,
+                kv_len=cur_kv,
+                visual_pos_masks=vis_mask,
+                deepstack_visual_embeds=ds_embeds,
+            )
+            new_kv = cur_kv + chunk_len
+            span_tracker.append_injected(chunk_len, image_rel_indices=img_rel)
+            annotated_parts.append(marker)
+            injection_events.append({
+                "injection_idx": injections_done,
+                "step": step_idx,
+                "kv_start": kv_start,
+                "kv_end": new_kv,
+                "chunk_len": chunk_len,
+                "image_tokens": len(img_rel),
+                "mode": inject_mode,
+                "trigger": trigger,
+            })
+            injections_done += 1
+            tokens_since_inject = 0
+            return logits_post, new_past_kv, new_rope_pos, new_kv
 
         try:
             with torch.no_grad():
@@ -668,6 +753,37 @@ class Qwen3VLDiagnosticEngine:
                     if next_token in self.eos_ids:
                         break
 
+                    # Fallback lookback: if </think> is about to close before any periodic
+                    # injection has fired (< inject_interval tokens), intercept </think>
+                    # and inject one lookback inside <think> so the model re-examines first.
+                    if (
+                        inject_mode != "baseline"
+                        and diag.inject_on_think_end_if_none
+                        and injections_done == 0
+                        and diag.max_injections > 0
+                        and in_think
+                        and step + 1 < cap
+                        and _is_think_end_candidate(next_token)
+                    ):
+                        logits_inj, past_kv, next_rope_pos, kv_len = _run_injection(
+                            step_idx=step,
+                            trigger="think_end_fallback",
+                            cur_rope=next_rope_pos,
+                            cur_kv=kv_len,
+                            cur_past_kv=past_kv,
+                        )
+                        for offset in range(0, diag.attn_window_around_inject + 1):
+                            forced_capture_steps.add(step + offset)
+                        next_token = _sample_next_token(
+                            logits_inj,
+                            temperature=gen_cfg.temperature,
+                            top_p=gen_cfg.top_p,
+                            top_k=gen_cfg.top_k,
+                            generator=sample_gen,
+                        )
+                        if next_token in self.eos_ids:
+                            break
+
                     generated_ids.append(next_token)
                     pending_ids.append(next_token)
                     tokens_since_inject += 1
@@ -675,12 +791,18 @@ class Qwen3VLDiagnosticEngine:
                     # Detect </think> closing in incremental decoded text.
                     just_closed_think = False
                     if in_think and think_end_str:
-                        recent_text = self.tokenizer.decode(generated_ids[-16:], skip_special_tokens=False)
-                        if think_end_str in recent_text:
+                        if think_end_token_id is not None and next_token == think_end_token_id:
                             in_think = False
                             think_end_step = step
                             just_closed_think = True
                             forced_capture_steps.add(step)
+                        else:
+                            recent_text = self.tokenizer.decode(generated_ids[-16:], skip_special_tokens=False)
+                            if think_end_str in recent_text:
+                                in_think = False
+                                think_end_step = step
+                                just_closed_think = True
+                                forced_capture_steps.add(step)
 
                     span_tracker.append_generated(1, in_think=(in_think or just_closed_think))
 
@@ -705,6 +827,7 @@ class Qwen3VLDiagnosticEngine:
                         and grid_hw is not None
                         and (
                             step == 0
+                            or pre_inject_step
                             or step in forced_capture_steps
                             or step % spatial_interval == 0
                             or step == cap - 1
@@ -731,8 +854,10 @@ class Qwen3VLDiagnosticEngine:
                     if tracer is not None and want_capture:
                         tracer.capture_active = False
                         phase = "think" if (in_think or just_closed_think) else "answer"
-                        if any(ev["step"] <= step <= ev["step"] + diag.attn_window_around_inject for ev in injection_events):
-                            phase = "post_inject"
+                        if pre_inject_step:
+                            phase = "pre_lookback"
+                        elif any(ev["step"] <= step <= ev["step"] + diag.attn_window_around_inject for ev in injection_events):
+                            phase = "post_lookback"
                         tracer.commit_step(
                             step=step,
                             phase=phase,
@@ -742,7 +867,7 @@ class Qwen3VLDiagnosticEngine:
                             spatial_max_snapshots=diag.spatial_max_snapshots,
                         )
 
-                    # Check periodic mid-CoT injection trigger.
+                    # Periodic interval lookback trigger (default every 512 tokens).
                     should_inject = (
                         inject_mode != "baseline"
                         and injections_done < diag.max_injections
@@ -751,51 +876,13 @@ class Qwen3VLDiagnosticEngine:
                         and step + 1 < cap
                     )
                     if should_inject:
-                        if pending_ids:
-                            annotated_parts.append(_decode_keep_think(self.tokenizer, pending_ids))
-                            pending_ids.clear()
-
-                        (
-                            inj_embeds,
-                            inj_pos,
-                            next_rope_pos,
-                            vis_mask,
-                            ds_embeds,
-                            img_rel,
-                            marker,
-                        ) = self._build_injection_chunk(
-                            mode=inject_mode,
-                            next_rope_pos=next_rope_pos,
-                            vision_cache=vision_cache,
-                            cfg=cfg,
-                            injection_idx=injections_done,
+                        logits_1, past_kv, next_rope_pos, kv_len = _run_injection(
+                            step_idx=step,
+                            trigger="interval",
+                            cur_rope=next_rope_pos,
+                            cur_kv=kv_len,
+                            cur_past_kv=past_kv,
                         )
-                        chunk_len = int(inj_embeds.shape[1])
-                        kv_start = kv_len
-                        if tracer is not None:
-                            tracer.capture_active = False
-                        logits_1, past_kv = self._forward_lm_chunk(
-                            inputs_embeds=inj_embeds,
-                            position_ids=inj_pos,
-                            past_key_values=past_kv,
-                            kv_len=kv_len,
-                            visual_pos_masks=vis_mask,
-                            deepstack_visual_embeds=ds_embeds,
-                        )
-                        kv_len += chunk_len
-                        span_tracker.append_injected(chunk_len, image_rel_indices=img_rel)
-                        annotated_parts.append(marker)
-                        injection_events.append({
-                            "injection_idx": injections_done,
-                            "step": step,
-                            "kv_start": kv_start,
-                            "kv_end": kv_len,
-                            "chunk_len": chunk_len,
-                            "image_tokens": len(img_rel),
-                            "mode": inject_mode,
-                        })
-                        injections_done += 1
-                        tokens_since_inject = 0
                         for offset in range(1, diag.attn_window_around_inject + 1):
                             forced_capture_steps.add(step + offset)
 

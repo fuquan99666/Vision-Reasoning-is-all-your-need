@@ -122,7 +122,7 @@ class DiagSample:
   "grid_hw": [24, 42],
   "n_injections": 2,
   "injection_events": [
-    {"injection_idx": 0, "step": 127, "kv_start": 1248, "kv_end": 2268, "chunk_len": 1020, "image_tokens": 1008, "mode": "periodic_vision_text"}
+    {"injection_idx": 0, "step": 230, "kv_start": 1350, "kv_end": 2370, "chunk_len": 1020, "image_tokens": 1008, "mode": "periodic_vision_text", "trigger": "think_end_fallback"}
   ],
   "attention_summary": {
     "n_samples": 26,

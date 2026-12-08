@@ -79,8 +79,9 @@ class DiagConfig:
         "periodic_random_gaussian",
         "periodic_random_tokens",
     )
-    inject_interval: int = 128
+    inject_interval: int = 512
     max_injections: int = 4
+    inject_on_think_end_if_none: bool = True
     inject_prompt: str = "\nWait, let me check the image again.\n"
     vision_text_order: VisionTextOrder = "vision_first"
     inject_before_think_end_only: bool = True

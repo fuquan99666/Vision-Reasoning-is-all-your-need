@@ -62,6 +62,11 @@ def test_preset_configs_validate_and_cli_lists_diag(capsys):
         assert cfg.diag.mid_layers == (16, 17, 18, 19)
         assert cfg.diag.deep_layers == (30, 31, 32, 33)
 
+    cfg_c = load_experiment_config(REPO_ROOT / "configs" / "diag" / "exp_c_periodic_inject.json")
+    assert cfg_c.generation.max_new_tokens == 8192
+    assert cfg_c.diag.inject_interval == 512
+    assert cfg_c.diag.inject_on_think_end_if_none is True
+
     cli_main(["list"])
     out = capsys.readouterr().out
     for method_name in ("diag_perturb", "diag_repeat", "diag_inject", "diag"):
@@ -318,8 +323,8 @@ def test_analysis_plots_and_hub_bundle_end_to_end(tmp_path):
     np.savez_compressed(
         tmp_path / "spatial_maps" / "s1__periodic_vision.npz",
         maps=np.random.rand(4, 3, 6, 8).astype(np.float16),
-        steps=np.array([0, 16, 32, 48], dtype=np.int32),
-        phases=np.array(["think", "think", "post_inject", "answer"]),
+        steps=np.array([0, 23, 24, 48], dtype=np.int32),
+        phases=np.array(["think", "pre_lookback", "post_lookback", "answer"]),
         image_size=np.array([128, 96], dtype=np.int32),
         saliency_grid=np.random.rand(6, 8).astype(np.float32),
         mask_grid=np.zeros((6, 8), dtype=bool),
@@ -347,7 +352,7 @@ def test_analysis_plots_and_hub_bundle_end_to_end(tmp_path):
             "annotated_output": "<think>Start\n[INJECT #1 periodic_vision]\nChecked!</think>\nAnswer: B",
             "score": 1.0, "pred": "B", "truncated": False, "issue_aware": False, "issue_evidence": [],
             "input_tokens": 100, "generated_tokens": 52, "n_injections": 1,
-            "injection_events": [{"injection_idx": 0, "step": 24, "kv_start": 124, "kv_end": 174, "chunk_len": 50, "image_tokens": 48, "mode": "periodic_vision"}],
+            "injection_events": [{"injection_idx": 0, "step": 24, "kv_start": 124, "kv_end": 174, "chunk_len": 50, "image_tokens": 48, "mode": "periodic_vision", "trigger": "think_end_fallback"}],
             "attention_trace": t_inj, "attention_summary": summarize_attention_trace(t_inj),
             "spatial_file": "spatial_maps/s1__periodic_vision.npz", "preview_file": "s1__orig.png", "elapsed_s": 2.5,
         },
@@ -370,7 +375,7 @@ def test_analysis_plots_and_hub_bundle_end_to_end(tmp_path):
             "output": "<think>Left</think>\nAnswer: A", "annotated_output": "<think>Left</think>\nAnswer: A",
             "score": 1.0, "pred": "A", "truncated": False, "issue_aware": False, "issue_evidence": [],
             "input_tokens": 100, "generated_tokens": 42, "n_injections": 1,
-            "injection_events": [{"injection_idx": 0, "step": 24, "kv_start": 124, "kv_end": 174, "chunk_len": 50, "image_tokens": 48, "mode": "periodic_vision"}],
+            "injection_events": [{"injection_idx": 0, "step": 24, "kv_start": 124, "kv_end": 174, "chunk_len": 50, "image_tokens": 48, "mode": "periodic_vision", "trigger": "interval"}],
             "attention_trace": t_inj, "attention_summary": summarize_attention_trace(t_inj),
             "spatial_file": None, "preview_file": None, "elapsed_s": 2.0,
         },
@@ -392,11 +397,15 @@ def test_analysis_plots_and_hub_bundle_end_to_end(tmp_path):
     assert summary["results"]["periodic_vision"]["accuracy"] == 100.0
     assert summary["results"]["periodic_vision"]["rescued"] == 1
     assert summary["results"]["periodic_vision"]["hurt"] == 0
+    assert summary["results"]["periodic_vision"]["interval_injections"] == 1
+    assert summary["results"]["periodic_vision"]["think_end_fallback_injections"] == 1
+    assert summary["results"]["periodic_vision"]["think_end_fallback_rate"] == 50.0
 
     report_dir = tmp_path / "report"
     assert (report_dir / "summary.json").is_file()
     md = (report_dir / "summary_table.md").read_text(encoding="utf-8")
     assert "Attention partition normalization check: **PASS**" in md
+    assert "Lookbacks (int / pre-think)" in md
     cases = (report_dir / "cases_review.md").read_text(encoding="utf-8")
     assert "Rescued vs `baseline`" in cases
 
@@ -407,6 +416,7 @@ def test_analysis_plots_and_hub_bundle_end_to_end(tmp_path):
         "attention_region_evolution.png",
         "attention_region_stacked_bar.png",
         "repeat_copy_attention.png",
+        "lookback_aligned_attention.png",
     ):
         p = fig_dir / expected
         assert p.is_file() and p.stat().st_size > 1000

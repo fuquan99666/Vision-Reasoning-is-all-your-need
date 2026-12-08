@@ -164,7 +164,8 @@ python -m vreason summarize diag --root results/diag_c_vstar --plots
 
 | 参数路径 | 默认值 | 含义 | 推荐消融/扫描范围 |
 | :--- | :---: | :--- | :--- |
-| `diag.inject_interval` | `128` | 周期注入间隔（生成 token 数） | **`64`, `128`, `256`**（需根据不同 benchmark 的平均思考长度定标） |
+| `diag.inject_interval` | **`512`** | 周期注入间隔（生成 token 数） | 默认每 **`512`** token 触发一次；可按需消融 `256` / `512` / `1024` |
+| `diag.inject_on_think_end_if_none` | **`true`** | **兜底回看开关**：若思考在未满 `inject_interval`（512）token 前就准备输出 `</think>`，则在 `</think>` 进入 KV Cache 前拦截并注入一次回看 | 保证短思考题也会经历至少 1 次回看；对比实验可设 `false` |
 | `diag.max_injections` | `4` | 单题最大注入次数 | `2`, `4`, `6`（避免长链无限注入导致爆显存） |
 | `diag.inject_prompt` | `"\nWait, let me check the image again.\n"` | 实验 5 & 7 注入的反思提示词 | 可对比更强指令如 `"\nLet me carefully re-examine the image details.\n"` |
 | `diag.vision_text_order` | `"vision_first"` | 实验 7 图文注入先后顺序 | `"vision_first"`（默认，承接 L5 结论）vs `"text_first"` |
@@ -185,7 +186,7 @@ python -m vreason summarize diag --root results/diag_c_vstar --plots
 
 ### 阶段 1：算法组先导定标（Pilot Gate，单卡约 30–60 分钟）
 建议算法组先在 **`V*Bench` 前 40 题** 上快速跑以下 3 个定标检查并看图确认：
-1. **注入间隔定标（实验 5–8）**：对比 `diag.inject_interval=64` vs `128` vs `256`，观察 `V*Bench` 上 `baseline` 的平均思考长度（若平均思考长度仅 ~250 tokens，则 `interval=256` 几乎触发不了注入，应及时把默认 `interval` 下调至 `64` 或 `96`！）。
+1. **双触发回看机制核验（实验 5–8）**：默认规则为**每 `512` tokens 触发一次，或思考未满 `512` tokens 即将结束（`</think>`）时拦截触发一次兜底回看**。通过 `summary_table.md` 的 `Lookbacks (int / pre-think)` 与 `lookback_aligned_attention.png`，确认长题与短题均清晰触发了回看，并评估是否需要额外加测 `inject_interval=256`。
 2. **实验 7 顺序与实验 8 对照检查**：在 `periodic_vision_text` 中对比 `vision_first` vs `text_first`，并确认 `periodic_random_gaussian` 不会导致模型输出崩溃乱码（若乱码，调小 `random_embed_scale=0.5`）。
 3. **遮挡显著性肉眼抽查（实验 3）**：打开 `report/figures/spatial_overlays/`，确认 `saliency_mask_30` 确实遮到了问题目标物体，而非背景角落（对几何/白底黑线图如 `MathVista`，同步抽查 `self_attn` vs `edge` 哪个定位更准）。
 
@@ -218,11 +219,12 @@ results/<你的输出目录>/
     ├── cases_review.md               # 自动精选的典型 CoT（硬编幻觉 / 察觉异常 / 救回 / 伤害样例）
     ├── figures/
     │   ├── accuracy_and_length.png           # 各条件准确率、长度与异常感知率柱状图
-    │   ├── image_attention_by_condition.png  # 浅/中/深层总图像注意力跨条件对比曲线
-    │   ├── attention_region_evolution.png    # 各语义区域（图/系统/问题/CoT/注入）随步数演变曲线（含注入虚线）
+    │   ├── image_attention_by_condition.png  # 浅/中/深层总图像注意力跨条件对比曲线（标出 interval / pre-</think> 回看竖线）
+    │   ├── attention_region_evolution.png    # 各语义区域随步数演变曲线（红虚线=512t周期回看，紫点划线=pre-</think>兜底回看）
+    │   ├── lookback_aligned_attention.png    # (仅任务包 C) 按精确回看点 Δstep=0 对齐的浅/中/深层图像注意力瞬时跃升与衰减曲线
     │   ├── attention_region_stacked_bar.png  # 浅/中/深层各语义区域平均占比 100% 堆叠柱状图
     │   ├── repeat_copy_attention.png         # (仅实验 4) 重复图 Copy 1..K 各自注意力柱状图
-    │   └── spatial_overlays/*.png            # 浅/中/深层 2D 空间注意力还原叠加到原图（含实验 3 遮挡对照）
+    │   └── spatial_overlays/*.png            # 浅/中/深层 2D 空间注意力还原叠加到原图（自动优先展示回看前后帧并标注 pre-LB / POST-LB）
     └── hub_upload/                   # <=== 自动筛选且保证 < 10 MiB，可直接用 expctl.py upload 上传！
         ├── MANIFEST.txt              # 内含可直接复制执行的 expctl.py upload 逐行命令
         ├── summary.json
