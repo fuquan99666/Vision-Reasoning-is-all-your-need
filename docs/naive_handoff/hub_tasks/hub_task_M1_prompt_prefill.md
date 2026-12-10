@@ -36,7 +36,8 @@ python -m vreason run naive_prompt --model Qwen3-VL-8B-Thinking \
 python -m vreason summarize diag --root results/naive_m1_vstar --plots
 ```
 
-## 验收标准
-1. `summary_table.md` 中 `Attention partition normalization check: PASS` 且 `Trunc (%) < 10%`；
-2. 核查 `cases_review.md` 中 `q_before_img_prefill` 确实在 `[PREFILL]` 后顺着提取视觉要点并规范输出最终答案；
-3. 上传 `report/hub_upload/`（`< 10 MiB`）至 Hub。
+## 验收标准与防截断提醒
+1. **防截断（重要）**：默认 `generation.max_new_tokens=8192`（简单题遇 EOS 自动早停），**禁止调小**；跑实验过程中截断长度可直接提高至当前限制的 2 倍即 **`16384`**（`--set generation.max_new_tokens=16384`），避免长思考被误截断；
+2. `summary_table.md` 中 `Attention partition normalization check: PASS` 且 `Trunc (%) < 10%`；
+3. 核查 `cases_review.md` 中 `q_before_img_prefill` 确实在 `[PREFILL]` 后顺着提取视觉要点并规范输出最终答案；
+4. 上传 `report/hub_upload/`（`< 10 MiB`）至 Hub。

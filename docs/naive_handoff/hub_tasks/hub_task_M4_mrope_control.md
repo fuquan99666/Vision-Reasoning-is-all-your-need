@@ -37,7 +37,8 @@ python -m vreason run naive_mrope --model Qwen3-VL-8B-Thinking \
 python -m vreason summarize diag --root results/naive_m4_vstar --plots
 ```
 
-## 验收标准
-1. 核查 `cases_review.md` 中 `scale_all_025` / `scale_t_025` 输出流畅可读，且 `refresh_img_256` 的 `lookback_aligned_attention.png` 与 `Lookbacks (int / pre-think)` 统计正常；
-2. `summary_table.md` 中 `Attention partition normalization check: PASS`；
-3. 上传 `report/hub_upload/`（`< 10 MiB`）至 Hub。
+## 验收标准与防截断提醒
+1. **防截断（重要）**：默认 `generation.max_new_tokens=8192`（遇 EOS 自动早停），**禁止调小**；跑实验过程中截断长度可直接提高至当前限制的 2 倍即 **`16384`**（`--set generation.max_new_tokens=16384`），避免长思维链截断；
+2. 核查 `cases_review.md` 中 `scale_all_025` / `scale_t_025` 输出流畅可读，且 `refresh_img_256` 的 `lookback_aligned_attention.png` 与 `Lookbacks (int / pre-think)` 统计正常；
+3. `summary_table.md` 中 `Attention partition normalization check: PASS`；
+4. 上传 `report/hub_upload/`（`< 10 MiB`）至 Hub。

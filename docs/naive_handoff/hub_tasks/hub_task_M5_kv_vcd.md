@@ -36,7 +36,8 @@ python -m vreason run naive_vcd --model Qwen3-VL-8B-Thinking \
 python -m vreason summarize diag --root results/naive_m5_vstar --plots
 ```
 
-## 验收标准
-1. 核查 `records.jsonl` 中 `vcd_applied_frac`、`vcd_skipped_singleton_steps`、`vcd_flip_argmax_steps` 及平均耗时；
-2. `summary_table.md` 中 `Attention partition normalization check: PASS`；
-3. 上传 `report/hub_upload/`（`< 10 MiB`）至 Hub。
+## 验收标准与防截断提醒
+1. **防截断（重要）**：默认 `generation.max_new_tokens=8192`（遇 EOS 自动早停），**禁止调小**；跑实验过程中截断长度可直接提高至当前限制的 2 倍即 **`16384`**（`--set generation.max_new_tokens=16384`），避免长链答案被截断；
+2. 核查 `records.jsonl` 中 `vcd_applied_frac`、`vcd_skipped_singleton_steps`、`vcd_flip_argmax_steps` 及平均耗时；
+3. `summary_table.md` 中 `Attention partition normalization check: PASS`；
+4. 上传 `report/hub_upload/`（`< 10 MiB`）至 Hub。

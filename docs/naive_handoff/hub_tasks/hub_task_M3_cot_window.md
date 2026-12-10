@@ -36,7 +36,8 @@ python -m vreason run naive_cot_window --model Qwen3-VL-8B-Thinking \
 python -m vreason summarize diag --root results/naive_m3_vstar --plots
 ```
 
-## 验收标准
-1. 核查 `summary_table.md` 中 `Attention partition normalization check: PASS`（硬窗口驱逐后各区域质量仍严格和为 1.0）；
-2. 核查 `cot_evictions` / `cot_soft_biased_steps` 及 `cases_review.md` 中硬窗口长链输出无乱码/死循环；
-3. 上传 `report/hub_upload/`（`< 10 MiB`）至 Hub。
+## 验收标准与防截断提醒
+1. **防截断（重要）**：默认 `generation.max_new_tokens=8192`（遇 EOS 自动早停），**禁止调小**；跑实验过程中截断长度可直接提高至当前限制的 2 倍即 **`16384`**（`--set generation.max_new_tokens=16384`），充分观察长思考下窗口机制的稳定性；
+2. 核查 `summary_table.md` 中 `Attention partition normalization check: PASS`（硬窗口驱逐后各区域质量仍严格和为 1.0）；
+3. 核查 `cot_evictions` / `cot_soft_biased_steps` 及 `cases_review.md` 中硬窗口长链输出无乱码/死循环；
+4. 上传 `report/hub_upload/`（`< 10 MiB`）至 Hub。

@@ -121,7 +121,11 @@ python -m vreason summarize diag --root results/naive_m4_vstar --plots
 
 ## 4. 防截断、防 OOM 与结果上传红线
 
-1. **禁止调小 `generation.max_new_tokens`（预设 `8192`）**：简单题遇 `EOS` 自动早停；若某基准基线 `Trunc (%) > 10%`，应调高至 `16384` 并同步算法组。
+1. **禁止调小 `generation.max_new_tokens`（预设 `8192`），可按需提至 2 倍上限 `16384`**：简单题遇 `EOS` 会自动早停，不会浪费算力；**跑实验过程中若遇到思考链偏长或 `Trunc (%) > 10%`（尤其在数学/高分辨率或 M1/M3/M4 干预下），可直接将截断长度提高至当前限制的 2 倍即 `16384`**：
+   ```bash
+   --set generation.max_new_tokens=16384
+   ```
+   并在最终汇报中注明实际使用的 `max_new_tokens`。
 2. **若遇 CUDA OOM**：优先调低 `--set generation.max_pixels=2097152`（或 `1048576`）或放宽 `diag.attn_every=64`，并在汇报中注明。
 3. **结果汇总与上传**：每次跑完执行 `python -m vreason summarize diag --root results/<dir> --plots`，仅上传 `report/hub_upload/`（自动控制 `< 10 MiB`，内含 `MANIFEST.txt`）至 Hub；原始 `records*.jsonl` 与 `spatial_maps/` 保留在服务器 `shared-data/`。
 
@@ -147,6 +151,6 @@ python -m vreason summarize diag --root results/naive_m4_vstar --plots
 2. 先执行 python -m vreason check 与 python -m vreason list 确认 5 个 naive_* 方法均已注册。
 3. 必须先跑 --set runtime.smoke=true（2 题冒烟）并执行 python -m vreason summarize diag --root <smoke_dir> --plots，确认无报错且 summary_table.md 显示 Attention partition normalization check: PASS。
 4. 冒烟通过后，先在首个基准跑 30 题 Pilot（--set dataset.max_samples=30 runtime.resume=true）并出图，将 summary_table.md、Trunc (%)、关键扩展指标（见 docs/naive_handoff/EXPERIMENT_GROUP_GUIDE.md 第 3 节）及典型样例汇报给我与算法组确认，确认无误后去掉 max_samples=30 并保持 runtime.resume=true 多卡续跑全量（复用前 30 题零浪费）。
-5. 禁止把 generation.max_new_tokens 从 8192 调小；若 OOM 仅允许下调 generation.max_pixels=2097152 或放宽 diag.attn_every=64 并注明。若出现代码 traceback，保留完整日志立即停止并反馈给算法开发组。
+5. 防截断红线：禁止把 generation.max_new_tokens 从 8192 调小；跑实验过程中如发现思考偏长或 Trunc (%) > 10%，可直接提高至当前限制的 2 倍即 16384（--set generation.max_new_tokens=16384，简单题遇 EOS 会自动早停），并在汇报中写明。若 OOM 仅允许下调 generation.max_pixels=2097152 或放宽 diag.attn_every=64 并注明。若出现代码 traceback，保留完整日志立即停止并反馈给算法开发组。
 6. 全部 shard 结束后执行 python -m vreason summarize diag --root <output_dir> --plots，按 report/hub_upload/MANIFEST.txt 上传 < 10 MiB 报告与图表至 Hub，并将核心结论回复给我。
 ```
