@@ -1,0 +1,36 @@
+{
+  "dataset": {
+    "subset": "VStarBench",
+    "max_samples": 191
+  },
+  "generation": {
+    "max_new_tokens": 8192,
+    "temperature": 0.1,
+    "top_p": 1.0,
+    "top_k": -1,
+    "max_pixels": 4194304,
+    "min_pixels": 65536
+  },
+  "diag": {
+    "benchmark": "vstar",
+    "save_visual_samples": 12,
+    "trace_attention": true,
+    "shallow_layers": [2, 3, 4, 5],
+    "mid_layers": [16, 17, 18, 19],
+    "deep_layers": [30, 31, 32, 33],
+    "attn_every": 32,
+    "save_spatial_maps": true,
+    "spatial_max_snapshots": 12,
+    "seed": 0
+  },
+  "naive": {
+    "prompt_conditions": [
+      "baseline",
+      "q_before_img",
+      "visual_prefill",
+      "q_before_img_prefill"
+    ],
+    "visual_first_system_prompt": "Carefully inspect the image before reasoning. First list only the exact visual observations directly relevant to the question (positions, counts, text, colors, spatial relations) in 2-4 brief bullet points, then derive the final answer concisely without second-guessing your initial visual reading.",
+    "visual_prefill_text": "Key visual observations from the image:\n- "
+  }
+}

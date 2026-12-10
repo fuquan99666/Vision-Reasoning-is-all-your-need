@@ -11,6 +11,7 @@ import importlib
 
 from ..core.registry import ANALYSES
 from ..diagnostics import config as _diag_config  # noqa: F401
+from ..naive import config as _naive_config  # noqa: F401
 from .visualswap import config as _visualswap_config  # noqa: F401
 
 ANALYSIS_MODULES = {

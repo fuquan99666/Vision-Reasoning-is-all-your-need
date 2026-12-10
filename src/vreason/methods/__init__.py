@@ -21,6 +21,11 @@ METHOD_MODULES = {
     "diag_perturb": "vreason.diagnostics.methods",
     "diag_repeat": "vreason.diagnostics.methods",
     "diag_inject": "vreason.diagnostics.methods",
+    "naive_prompt": "vreason.naive.methods",
+    "naive_head_floor": "vreason.naive.methods",
+    "naive_cot_window": "vreason.naive.methods",
+    "naive_mrope": "vreason.naive.methods",
+    "naive_vcd": "vreason.naive.methods",
 }
 
 METHOD_DESCRIPTIONS = {
@@ -33,6 +38,11 @@ METHOD_DESCRIPTIONS = {
     "diag_perturb": "Diagnostics Exp 2-3: clean / no-image / Gaussian noise / random & saliency occlusion.",
     "diag_repeat": "Diagnostics Exp 4: repeat input image 1/2/3/5x with multi-depth attention trace.",
     "diag_inject": "Diagnostics Exp 5-8: periodic text / vision / combo / random-token injection.",
+    "naive_prompt": "Naive M1: Query-Before-Image input order + Visual-First <think> prefill.",
+    "naive_head_floor": "Naive M2: Sink-immune visual-head relative floor (causal_delta / value_norm).",
+    "naive_cot_window": "Naive M3: StreamingLLM Pre-RoPE hard CoT window (256/512/784) & soft -1 bias.",
+    "naive_mrope": "Naive M4: MRoPE 4A fractional step (all/T-only 0.25) & 4B in-place Key refresh (N=256).",
+    "naive_vcd": "Naive M5: Shared-KV image-masked Visual Contrastive Decoding (alpha=0.5, beta=0.1).",
 }
 
 

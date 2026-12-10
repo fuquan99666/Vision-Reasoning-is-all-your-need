@@ -1,0 +1,39 @@
+{
+  "dataset": {
+    "subset": "VStarBench",
+    "max_samples": 191
+  },
+  "generation": {
+    "max_new_tokens": 8192,
+    "temperature": 0.1,
+    "top_p": 1.0,
+    "top_k": -1,
+    "max_pixels": 4194304,
+    "min_pixels": 65536
+  },
+  "diag": {
+    "benchmark": "vstar",
+    "save_visual_samples": 12,
+    "trace_attention": true,
+    "shallow_layers": [2, 3, 4, 5],
+    "mid_layers": [16, 17, 18, 19],
+    "deep_layers": [30, 31, 32, 33],
+    "attn_every": 32,
+    "attn_window_around_inject": 2,
+    "save_spatial_maps": true,
+    "spatial_max_snapshots": 12,
+    "seed": 0
+  },
+  "naive": {
+    "mrope_conditions": [
+      "baseline",
+      "scale_all_025",
+      "scale_t_025",
+      "refresh_img_256"
+    ],
+    "mrope_scale_think_only": true,
+    "mrope_refresh_offset": 16,
+    "mrope_refresh_on_think_end_if_none": true,
+    "mrope_max_refreshes": 16
+  }
+}

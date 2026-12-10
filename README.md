@@ -190,10 +190,19 @@ killed writer leaves it behind; all complete lines are still validated.
 | `diag_perturb` | diagnostics (Exp 2-3) | clean / no-image / Gaussian noise / random & saliency occlusion |
 | `diag_repeat` | diagnostics (Exp 4) | repeat input image 1/2/3/5x with per-copy attention |
 | `diag_inject` | diagnostics (Exp 5-8) | periodic text / vision / combo / random-token injection |
+| `naive_prompt` | naive mitigation (M1) | query-before-image input reversal + visual-first `<think>` prefill |
+| `naive_head_floor` | naive mitigation (M2) | sink-immune visual-head relative floor (`causal_delta` / `value_norm`, `gamma=0.5`) |
+| `naive_cot_window` | naive mitigation (M3) | StreamingLLM Pre-RoPE hard CoT window (`256/512/784`) & soft `-1` bias (`W=512`), 4 decode sinks |
+| `naive_mrope` | naive mitigation (M4) | MRoPE 4A fractional step (all / T-only `0.25`) & 4B in-place image Key refresh (`N=256` + fallback) |
+| `naive_vcd` | naive mitigation (M5) | shared-KV image-masked Visual Contrastive Decoding (`alpha=0.5`, `beta=0.1` safety valve) |
 
 For the `Qwen3-VL-8B-Thinking` diagnostic suite (benchmarks `V*Bench`, `HRBench-8K`, `MathVista_MINI`, multi-depth region & 2D spatial attention tracing, and one-click plotting), see:
 - [docs/diag_handoff/EXPERIMENT_GROUP_GUIDE.md](docs/diag_handoff/EXPERIMENT_GROUP_GUIDE.md)
 - [docs/diag_handoff/DATASET_AND_OUTPUT_INTERFACE.md](docs/diag_handoff/DATASET_AND_OUTPUT_INTERFACE.md)
+
+For the five training-free naive visual-attention mitigation methods (`feat/naive-solutions`), see:
+- [docs/naive_handoff/EXPERIMENT_GROUP_GUIDE.md](docs/naive_handoff/EXPERIMENT_GROUP_GUIDE.md)
+- [docs/naive_handoff/METHOD_DESIGN_AND_API.md](docs/naive_handoff/METHOD_DESIGN_AND_API.md)
 
 The three attention/intervention methods hook Qwen's eager attention path.
 The algorithms live in `methods/`; VisualSwap-specific data, prompts and
