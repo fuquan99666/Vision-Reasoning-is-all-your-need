@@ -26,6 +26,8 @@ METHOD_MODULES = {
     "naive_cot_window": "vreason.naive.methods",
     "naive_mrope": "vreason.naive.methods",
     "naive_vcd": "vreason.naive.methods",
+    "savp_cot": "vreason.savp.methods",
+    "savp_calib": "vreason.savp.methods",
 }
 
 METHOD_DESCRIPTIONS = {
@@ -43,6 +45,8 @@ METHOD_DESCRIPTIONS = {
     "naive_cot_window": "Naive M3: StreamingLLM Pre-RoPE hard CoT window (256/512/784) & soft -1 bias.",
     "naive_mrope": "Naive M4: MRoPE 4A fractional step (all/T-only 0.25) & 4B in-place Key refresh (N=256).",
     "naive_vcd": "Naive M5: Shared-KV image-masked Visual Contrastive Decoding (alpha=0.5, beta=0.1).",
+    "savp_cot": "SAVP-CoT: Saliency-Anchored Visual Pool + adaptive early-stop/reset + 3D M-RoPE + APCD.",
+    "savp_calib": "SAVP Stage-0: Standalone saliency sanity check & H1 Youden ROC threshold calibration.",
 }
 
 

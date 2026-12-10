@@ -12,11 +12,13 @@ import importlib
 from ..core.registry import ANALYSES
 from ..diagnostics import config as _diag_config  # noqa: F401
 from ..naive import config as _naive_config  # noqa: F401
+from ..savp import config as _savp_config  # noqa: F401
 from .visualswap import config as _visualswap_config  # noqa: F401
 
 ANALYSIS_MODULES = {
     "visualswap": "vreason.plugins.visualswap.analysis",
     "diag": "vreason.diagnostics.analysis",
+    "savp": "vreason.savp.analysis",
 }
 
 

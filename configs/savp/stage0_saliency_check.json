@@ -1,0 +1,24 @@
+{
+  "dataset": {
+    "subset": "VStarBench",
+    "max_samples": 30
+  },
+  "diag": {
+    "benchmark": "vstar",
+    "save_visual_samples": 24,
+    "trace_attention": false,
+    "save_spatial_maps": false,
+    "seed": 0
+  },
+  "savp": {
+    "calib_mode": "saliency_check",
+    "saliency_backend": "gdino_siglip",
+    "box_threshold": 0.30,
+    "text_threshold": 0.25,
+    "siglip_z_threshold": 1.8,
+    "max_slots": 3,
+    "min_area_ratio": 0.01,
+    "max_area_ratio": 0.70,
+    "crop_padding_ratio": 0.10
+  }
+}

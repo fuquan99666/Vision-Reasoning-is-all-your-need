@@ -195,6 +195,8 @@ killed writer leaves it behind; all complete lines are still validated.
 | `naive_cot_window` | naive mitigation (M3) | StreamingLLM Pre-RoPE hard CoT window (`256/512/784`) & soft `-1` bias (`W=512`), 4 decode sinks |
 | `naive_mrope` | naive mitigation (M4) | MRoPE 4A fractional step (all / T-only `0.25`) & 4B in-place image Key refresh (`N=256` + fallback) |
 | `naive_vcd` | naive mitigation (M5) | shared-KV image-masked Visual Contrastive Decoding (`alpha=0.5`, `beta=0.1` safety valve) |
+| `savp_cot` | SAVP-CoT (`feat/zyy`) | Saliency-Anchored Visual Pool + self-calibrating early-stop/reset + 3D M-RoPE + APCD |
+| `savp_calib` | SAVP Stage-0 (`feat/zyy`) | standalone saliency sanity check & H1 Youden's J ROC threshold calibration |
 
 For the `Qwen3-VL-8B-Thinking` diagnostic suite (benchmarks `V*Bench`, `HRBench-8K`, `MathVista_MINI`, multi-depth region & 2D spatial attention tracing, and one-click plotting), see:
 - [docs/diag_handoff/EXPERIMENT_GROUP_GUIDE.md](docs/diag_handoff/EXPERIMENT_GROUP_GUIDE.md)
@@ -203,6 +205,11 @@ For the `Qwen3-VL-8B-Thinking` diagnostic suite (benchmarks `V*Bench`, `HRBench-
 For the five training-free naive visual-attention mitigation methods (`feat/naive-solutions`), see:
 - [docs/naive_handoff/EXPERIMENT_GROUP_GUIDE.md](docs/naive_handoff/EXPERIMENT_GROUP_GUIDE.md)
 - [docs/naive_handoff/METHOD_DESIGN_AND_API.md](docs/naive_handoff/METHOD_DESIGN_AND_API.md)
+
+For the **SAVP-CoT** multi-stage framework (`feat/zyy`, Stage 0-4 + H1-H5 anti-heuristic validation), see:
+- [docs/savp_handoff/README.md](docs/savp_handoff/README.md)
+- [docs/savp_handoff/TODO_AND_STAGE_ROADMAP.md](docs/savp_handoff/TODO_AND_STAGE_ROADMAP.md)
+- [docs/savp_handoff/REMOTE_AGENT_RUNBOOK.md](docs/savp_handoff/REMOTE_AGENT_RUNBOOK.md)
 
 The three attention/intervention methods hook Qwen's eager attention path.
 The algorithms live in `methods/`; VisualSwap-specific data, prompts and
@@ -257,6 +264,8 @@ records image mass at the traced layers (default 18-21).
 | name | tables |
 |---|---|
 | `visualswap` | base/probe/delta per subset, exp2 sanity, inertia consistency, multi-turn recovery |
+| `diag` | accuracy, McNemar p, trunc rate, shallow/mid/deep attention breakdown, PNG plots & Hub pack |
+| `savp` | extends `diag` with `savp_metrics_table.md` (`<=1.20x` latency check, early-stop, pool, reset, sink, APCD) |
 
 `scipy` is optional; the exact binomial test has a pure-Python fallback and
 t-tests fall back to a normal approximation.
