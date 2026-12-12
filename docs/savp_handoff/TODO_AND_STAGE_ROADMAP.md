@@ -1,5 +1,7 @@
 # SAVP-CoT 分阶段开发与去启发式实验路线图（TODO & 验收规范）
 
+> **HRBench 更新** 首次运行请在仓库根目录执行 `python -m vreason.diagnostics.hrbench`。在 `data/hrbench_splits/` 中使用 `dev.tsv` 40 题校准，`pilot10.tsv` 和 `pilot30.tsv` 是其子集。冻结参数后仅用 `eval.tsv` 160 题评测。显式设置 `diag.data_path`，保持 `savp.sample_offset=0`。下文偏移 200 的校准方法仅适用于 MathVista。
+
 本文档记录 `feat/zyy` 分支下 **5 个解耦实验阶段（Stage 0 → Stage 4）**、**5 组反启发式立论实验（H1–H5）**、Debug 定位树以及最终报告必须收集的全部数据字段。
 
 ---
@@ -84,7 +86,7 @@
 | **H2** | 触发门控五路证伪实验 | `configs/savp/exp_h2_trigger_gate.json` | 对比 `trig_never`、`trig_periodic_512`、**`trig_random_matched`（代码内置逐样本等预算随机触发）**、**`trig_entropy_only`（删掉人工反思词表）**、`trig_keyword_only`、`trig_adaptive`。证明自适应触发显著优于同预算随机与定时盲触发（McNemar $p<0.05$），且纯熵版保留主要增益。 |
 | **H3** | 显著性与 Write Gate 五路证伪 | `configs/savp/exp_h3_write_gate.json` | 对比 `pool_grid`（四宫格切块）、`pool_random`（随机框）、`pool_self_attn`（VLM 内部注意力）、`pool_gdino_top1_nogate`（砍掉 `box_threshold` 与面积门控）、`pool_gdino_siglip`（完整方案）。证明收益非“多图放大红利”，外部模型显著优于内部 Sink 污染热图，且 Write Gate 保护数学题不掉点。 |
 | **H4** | 单变量 $\pm 50\%$ 平坦度敏感性扫描 | 在 `V*Bench` 或 `MathVista` 上使用 `--set` 扫描单变量 | 对 `savp.z_trig` (`1.4, 1.7, 2.0, 2.4, 2.8`)、`savp.gamma_stop` (`0.40, 0.50, 0.60, 0.70, 0.80`)、`savp.box_threshold` (`0.20, 0.25, 0.30, 0.38, 0.45`)、`savp.max_reflections` (`1, 2, 3, 4`)、`savp.apcd_alpha` (`0.0, 0.25, 0.5, 0.75, 1.0`) 做单变量扰动，绘制 $1\times 5$ 平坦度曲线，展示宽高原区。 |
-| **H5** | 冻结参数三基准闭环 + 同底座 Instruct 对照 | 使用同一份冻结 `calibration_params.json` 跑完 `V*Bench (191)`、`HRBench-8K (200)`、`MathVista_MINI (200)` | 证明同一套冻结参数同时实现：**细粒度/高分感知反超或追平 Instruct** + **数学推理保持 Thinking 优势（Do-No-Harm）** + **耗时倍率 `<= 1.20x`**。 |
+| **H5** | 冻结参数三基准闭环 + 同底座 Instruct 对照 | 使用同一份冻结 `calibration_params.json` 跑完 `V*Bench (191)`、`HRBench-8K (160)`、`MathVista_MINI (200)` | 证明同一套冻结参数同时实现：**细粒度/高分感知反超或追平 Instruct** + **数学推理保持 Thinking 优势（Do-No-Harm）** + **耗时倍率 `<= 1.20x`**。 |
 
 ---
 

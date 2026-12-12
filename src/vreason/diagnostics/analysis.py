@@ -27,40 +27,15 @@ from ..core.registry import register_analysis
 from ..core.stats import mcnemar
 from ..paths import RESULTS_DIR
 from .attention import DEPTH_BANDS
+from .integrity import audit_results
 
 HUB_SAFE_LIMIT_BYTES = int(9.5 * 1024 * 1024)  # Stay strictly under vthub's 10 MiB limit.
 _BASE_CANDIDATES = ("clean", "baseline", "repeat_1")
 
 
 def load_diag_records(root: Path) -> list[dict[str, Any]]:
-    """Load and deduplicate records across ``records*.jsonl`` (multi-GPU shard safe)."""
-    root = Path(root)
-    if root.is_file():
-        files = [root]
-    else:
-        files = sorted(root.glob("records*.jsonl"))
-        if not files:
-            files = sorted(root.glob("*.jsonl"))
-
-    dedup: dict[tuple[str, str], dict[str, Any]] = {}
-    order: list[tuple[str, str]] = []
-    for path in files:
-        with open(path, "r", encoding="utf-8") as handle:
-            for line in handle:
-                text = line.strip()
-                if not text:
-                    continue
-                try:
-                    rec = json.loads(text)
-                except json.JSONDecodeError:
-                    continue
-                sid = str(rec.get("id", ""))
-                cond = str(rec.get("condition", ""))
-                key = (sid, cond)
-                if key not in dedup:
-                    order.append(key)
-                dedup[key] = rec
-    return [dedup[k] for k in order]
+    """Require complete paired records before comparison."""
+    return audit_results(Path(root))[0]
 
 
 def _pick_baseline(cond_order: list[str]) -> str | None:
@@ -175,7 +150,6 @@ def summarize_records(records: list[dict[str, Any]]) -> tuple[dict[str, Any], di
                 rescued, hurt, raw_p = mcnemar(base_bin, cond_by_id)
                 mcnemar_p = 1.0 if math.isnan(raw_p) else float(raw_p)
 
-        # Category breakdown if present.
         by_cat: dict[str, list[float]] = defaultdict(list)
         for r in recs:
             cat = r.get("category")
@@ -194,6 +168,8 @@ def summarize_records(records: list[dict[str, Any]]) -> tuple[dict[str, Any], di
             "mean_tokens": round(mean_tok, 1),
             "mean_input_tokens": round(mean_in, 1),
             "truncated_rate": round(trunc_rate, 1),
+            "incomplete_think_rate": round(100 * sum(bool(r.get("incomplete_think")) for r in recs) / n, 1),
+            "incomplete_answer_rate": round(100 * sum(bool(r.get("incomplete_answer")) for r in recs) / n, 1),
             "issue_aware_rate": round(aware_rate, 1),
             "unparsed_rate": round(unparsed_rate, 1),
             "mean_injections": round(mean_inj, 2),
@@ -250,6 +226,11 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
             f"{lb_s} | {r['mean_elapsed_s']:.2f} |"
         )
 
+    lines.extend(["", "### Completion audit", "",
+                  "| Condition | Unclosed think (%) | Unfinished answer (%) | Unparsed (%) |",
+                  "| --- | ---: | ---: | ---: |"])
+    for c, row in res.items():
+        lines.append(f"| {c} | {row['incomplete_think_rate']} | {row['incomplete_answer_rate']} | {row['unparsed_rate']} |")
     # Category breakdown if available.
     all_cats = sorted({cat for c in conds for cat in res[c].get("category_accuracy", {})})
     if all_cats:
@@ -441,7 +422,7 @@ def run(cfg: SummaryConfig | None = None) -> dict[str, Any]:
     if not root.exists():
         raise FileNotFoundError(f"diagnostic results directory not found: {root}")
 
-    records = load_diag_records(root)
+    records, integrity = audit_results(root)
     if not records:
         raise ValueError(f"no JSONL records found under {root}")
 
@@ -449,6 +430,8 @@ def run(cfg: SummaryConfig | None = None) -> dict[str, Any]:
     report_dir = (root.parent if root.is_file() else root) / "report"
     report_dir.mkdir(parents=True, exist_ok=True)
 
+    summary["integrity"] = integrity
+    (report_dir / "integrity.json").write_text(json.dumps(integrity, indent=2) + "\n")
     md_table = render_markdown_report(summary)
     cases_md = render_cases_review(by_cond, cond_order, base_cond, max_cases=cfg.max_cases)
 

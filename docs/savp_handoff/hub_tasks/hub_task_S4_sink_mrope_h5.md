@@ -10,7 +10,7 @@ Stage 4 在 Stage 3 闭环上接入底层 KV 机制优化，并在冻结超参�
 - **代码分支**：`Vision-Reasoning-is-all-your-need` 分支 `feat/zyy`
 - **方法与配置**：`savp_cot` + `configs/savp/stage4_full_ablation.json`
 - **模型**：`Qwen3-VL-8B-Thinking`（及 `Qwen3-VL-8B-Instruct` 基线对照）+ `grounding-dino-tiny` + `siglip2-base-patch16-384`
-- **锁定基准**：`V*Bench` (191) + `HRBench-8K` (200) + `MathVista_MINI` (200)
+- **锁定基准**：`V*Bench` (191) + `HRBench-8K` (160) + `MathVista_MINI` (200)
 - **详细操作手册**：`docs/savp_handoff/TODO_AND_STAGE_ROADMAP.md` & `docs/savp_handoff/REMOTE_AGENT_RUNBOOK.md`
 
 ## 标准执行命令
@@ -24,7 +24,7 @@ python -m vreason run savp_cot --model Qwen3-VL-8B-Thinking \
   --config configs/savp/stage4_full_ablation.json --set runtime.smoke=true
 python -m vreason summarize savp --root results/smoke_s4 --plots
 
-# 2. 4 卡并行完整消融（V*Bench 191 / HRBench-8K 200 / MathVista_MINI 200）
+# 2. 4 卡并行完整消融（V*Bench 191 / HRBench-8K 160 / MathVista_MINI 200）
 for i in 0 1 2 3; do
   python -m vreason run savp_cot --model Qwen3-VL-8B-Thinking \
     --output results/s4_full_vstar --gpu $i --shard-index $i --shard-count 4 \

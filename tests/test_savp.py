@@ -16,6 +16,7 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 from PIL import Image
@@ -418,19 +419,41 @@ class TestPoolSaliencyCacheAndAnalysis(unittest.TestCase):
 
 @unittest.skipUnless(_HAS_TORCH, "torch not installed")
 class TestSavpTorchMockEndToEnd(unittest.TestCase):
-    def test_engine_stage1_to_stage4_invariants(self) -> None:
+    def setUp(self) -> None:
         import torch
         from vreason.core.models.spec import spec_for
         from vreason.savp.engine import Qwen3VLSavpEngine
 
         # Reuse the mock Qwen3-VL builder from tests/test_naive.py
-        sys.path.insert(0, str(REPO_ROOT / "tests"))
-        from test_naive import _build_mock_qwen3vl_components
+        with patch.object(sys, "path", [str(REPO_ROOT / "tests"), *sys.path]):
+            from test_naive import _build_mock_qwen3vl_components
 
-        model, proc, _holder = _build_mock_qwen3vl_components(torch)
+        MiniModel, MiniProc, _ = _build_mock_qwen3vl_components(torch)
         spec = spec_for("Qwen3-VL-8B-Thinking")
-        engine = Qwen3VLSavpEngine(model, proc, spec, device="cpu")
+        self.engine = Qwen3VLSavpEngine(MiniModel(), MiniProc(), spec, device="cpu")
 
+    def test_apcd_blind_pass_masks_image_without_growing_main_cache(self) -> None:
+        cfg = load_experiment_config(overrides={
+            "diag": {"trace_attention": False},
+            "savp": {"apcd_beta": 0.0},  # Always execute the blind forward.
+        })
+        # Force </think>, one answer token, then EOS. Keep both real LM forwards.
+        with patch("vreason.savp.engine._sample_next_token", side_effect=[254, 30, 255]):
+            res = self.engine.generate(
+                question="What color?", images=[_make_test_image()], cfg=cfg,
+                condition="apcd_only", max_new_tokens=4,
+            )
+        self.assertEqual(res.extra_metrics["apcd_applied_steps"], 2)
+        masks = self.engine.model.language_model.recorded_masks
+        self.assertEqual(len(masks), 5)  # prefill, then two full/blind pairs
+        for step in range(2):
+            full, blind = masks[1 + 2 * step : 3 + 2 * step]
+            expected_len = res.diag.input_tokens + step + 1
+            self.assertEqual(full.shape[-1], expected_len)
+            self.assertEqual(blind.shape, (1, 1, 1, expected_len))
+            self.assertEqual((blind[0, 0, 0] < 0).nonzero().flatten().tolist(), [3, 4, 5, 6])
+
+    def test_engine_stage1_to_stage4_invariants(self) -> None:
         cfg = load_experiment_config(
             REPO_ROOT / "configs" / "savp" / "stage4_full_ablation.json",
             overrides={
@@ -447,7 +470,7 @@ class TestSavpTorchMockEndToEnd(unittest.TestCase):
         )
         img = _make_test_image(128, 128)
         for cond in ("baseline", "stage1_ctrl", "stage2_static", "stage3_full", "stage4_full"):
-            res = engine.generate(
+            res = self.engine.generate(
                 question="What color is the square?",
                 images=[img],
                 cfg=cfg,

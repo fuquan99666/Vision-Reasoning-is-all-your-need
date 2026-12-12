@@ -13,10 +13,8 @@ and ``--set runtime.smoke=true``.
 from __future__ import annotations
 
 import dataclasses
-import datetime as _dt
 import json
 import re
-import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -26,7 +24,8 @@ from PIL import Image
 
 from ..core.method import BaseMethod, RunContext
 from ..core.registry import register_method
-from .datasets import DiagSample, load_diagnostic_dataset, score_diag_sample
+from .integrity import prepare_run, verify_shard
+from .datasets import DiagSample, load_diagnostic_dataset, materialize_samples, score_diag_sample
 from .engine import DiagRunResult, Qwen3VLDiagnosticEngine
 from .perturb import (
     compute_edge_saliency_map,
@@ -59,44 +58,6 @@ def _resolve_output_paths(ctx: RunContext) -> tuple[Path, Path]:
     else:
         records_path = out_dir / f"{base_stem}.jsonl"
     return out_dir, records_path
-
-
-def _git_short_rev() -> str | None:
-    try:
-        res = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
-            capture_output=True, text=True, check=False, timeout=3,
-        )
-        return res.stdout.strip() or None
-    except OSError:
-        return None
-
-
-def _write_run_meta(out_dir: Path, ctx: RunContext, total_samples: int, shard_samples: int) -> None:
-    meta_path = out_dir / (
-        f"run_meta_shard{ctx.shard_index}of{ctx.shard_count}.json"
-        if ctx.shard_count > 1 else "run_meta.json"
-    )
-    cfg_dict: dict[str, Any] = {
-        "dataset": dataclasses.asdict(ctx.cfg.dataset),
-        "model": dataclasses.asdict(ctx.cfg.model),
-        "runtime": dataclasses.asdict(ctx.cfg.runtime),
-        "generation": dataclasses.asdict(ctx.cfg.generation),
-        "diag": dataclasses.asdict(ctx.cfg.diag),
-    }
-    payload = {
-        "method": ctx.method,
-        "model_name": ctx.model_name,
-        "model_path": str(ctx.model_path),
-        "git_rev": _git_short_rev(),
-        "started_at": _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "total_samples": total_samples,
-        "shard_samples": shard_samples,
-        "shard_index": ctx.shard_index,
-        "shard_count": ctx.shard_count,
-        "config": cfg_dict,
-    }
-    meta_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 def _save_preview_png(img: Image.Image, path: Path, max_side: int = 1024) -> str:
@@ -158,6 +119,7 @@ def _build_record(
         res.output_text,
         think_end=cfg.model.think_end,
         hit_max_tokens=res.hit_max_tokens,
+        expect_think="thinking" in model_name.lower(),
     )
     rec: dict[str, Any] = {
         "id": sample.id,
@@ -178,6 +140,7 @@ def _build_record(
         "input_tokens": res.input_tokens,
         "generated_tokens": res.generated_tokens,
         "hit_max_tokens": res.hit_max_tokens,
+        "finish_reason": "length" if res.hit_max_tokens else "eos",
         "think_end_step": res.think_end_step,
         "n_image_runs": res.n_image_runs,
         "grid_hw": list(res.grid_hw) if res.grid_hw else None,
@@ -204,7 +167,7 @@ def _load_engine(ctx: RunContext) -> Qwen3VLDiagnosticEngine:
 
 
 def _prepare_samples(ctx: RunContext) -> tuple[list[DiagSample], int]:
-    all_samples = load_diagnostic_dataset(ctx.cfg)
+    all_samples = load_diagnostic_dataset(ctx.cfg, defer_images=True)
     total = len(all_samples)
     if ctx.cfg.runtime.smoke:
         all_samples = all_samples[:2]
@@ -232,12 +195,11 @@ class DiagPerturbMethod(BaseMethod):
         )
         samples, total = _prepare_samples(ctx)
         out_dir, records_path = _resolve_output_paths(ctx)
-        _write_run_meta(out_dir, ctx, total_samples=total, shard_samples=len(samples))
-
-        done = (
-            ctx.done_keys(path=records_path, fields=("id", "condition"), glob="records*.jsonl")
-            if cfg.runtime.resume else {}
-        )
+        done, manifest = prepare_run(ctx, records_path, samples, total, diag.perturb_conditions)
+        failures = []
+        if cfg.runtime.resume and len(done) == len(samples) * len(manifest["conditions"]):
+            ctx.logger.info("Already complete: %s", records_path)
+            return
         cap = _effective_cap(ctx)
         ctx.logger.info(
             "diag_perturb model=%s benchmark=%s n=%d/%d conds=%s cap=%d",
@@ -248,7 +210,7 @@ class DiagPerturbMethod(BaseMethod):
         engine = _load_engine(ctx)
         mode_flag = "a" if cfg.runtime.resume else "w"
         with open(records_path, mode_flag, encoding="utf-8") as fh:
-            for s_idx, sample in enumerate(samples):
+            for s_idx, sample in enumerate(materialize_samples(samples)):
                 save_visual = s_idx < diag.save_visual_samples
                 orig_preview: str | None = None
                 if save_visual:
@@ -341,6 +303,7 @@ class DiagPerturbMethod(BaseMethod):
                             max_new_tokens=cap,
                         )
                     except Exception as exc:  # noqa: BLE001
+                        failures.append({"id": sample.id, "condition": cond_name, "error": str(exc)})
                         ctx.logger.warning("[error] %s %s: %s", sample.id, cond_name, exc)
                         continue
 
@@ -362,6 +325,7 @@ class DiagPerturbMethod(BaseMethod):
                         sample.id, cond_name, rec["score"], rec["issue_aware"],
                         rec["generated_tokens"], rec["truncated"], elapsed,
                     )
+        verify_shard(records_path, manifest, failures)
         ctx.logger.info("DONE -> %s", records_path)
 
 
@@ -376,12 +340,11 @@ class DiagRepeatMethod(BaseMethod):
         diag = cfg.diag
         samples, total = _prepare_samples(ctx)
         out_dir, records_path = _resolve_output_paths(ctx)
-        _write_run_meta(out_dir, ctx, total_samples=total, shard_samples=len(samples))
-
-        done = (
-            ctx.done_keys(path=records_path, fields=("id", "condition"), glob="records*.jsonl")
-            if cfg.runtime.resume else {}
-        )
+        done, manifest = prepare_run(ctx, records_path, samples, total, [f"repeat_{k}" for k in diag.repeat_counts])
+        failures = []
+        if cfg.runtime.resume and len(done) == len(samples) * len(manifest["conditions"]):
+            ctx.logger.info("Already complete: %s", records_path)
+            return
         cap = _effective_cap(ctx)
         ctx.logger.info(
             "diag_repeat model=%s benchmark=%s n=%d/%d counts=%s cap=%d",
@@ -392,7 +355,7 @@ class DiagRepeatMethod(BaseMethod):
         engine = _load_engine(ctx)
         mode_flag = "a" if cfg.runtime.resume else "w"
         with open(records_path, mode_flag, encoding="utf-8") as fh:
-            for s_idx, sample in enumerate(samples):
+            for s_idx, sample in enumerate(materialize_samples(samples)):
                 preview_file: str | None = None
                 if s_idx < diag.save_visual_samples:
                     preview_file = _save_preview_png(
@@ -412,6 +375,7 @@ class DiagRepeatMethod(BaseMethod):
                             max_new_tokens=cap,
                         )
                     except Exception as exc:  # noqa: BLE001
+                        failures.append({"id": sample.id, "condition": cond_name, "error": str(exc)})
                         ctx.logger.warning("[error] %s %s: %s", sample.id, cond_name, exc)
                         continue
                     elapsed = time.perf_counter() - t0
@@ -429,6 +393,7 @@ class DiagRepeatMethod(BaseMethod):
                         sample.id, cond_name, rec["score"], rec["generated_tokens"],
                         rec["input_tokens"], elapsed,
                     )
+        verify_shard(records_path, manifest, failures)
         ctx.logger.info("DONE -> %s", records_path)
 
 
@@ -451,12 +416,11 @@ class DiagInjectMethod(BaseMethod):
 
         samples, total = _prepare_samples(ctx)
         out_dir, records_path = _resolve_output_paths(ctx)
-        _write_run_meta(out_dir, ctx, total_samples=total, shard_samples=len(samples))
-
-        done = (
-            ctx.done_keys(path=records_path, fields=("id", "condition"), glob="records*.jsonl")
-            if cfg.runtime.resume else {}
-        )
+        done, manifest = prepare_run(ctx, records_path, samples, total, diag.inject_conditions)
+        failures = []
+        if cfg.runtime.resume and len(done) == len(samples) * len(manifest["conditions"]):
+            ctx.logger.info("Already complete: %s", records_path)
+            return
         cap = _effective_cap(ctx)
         ctx.logger.info(
             "diag_inject model=%s benchmark=%s n=%d/%d conds=%s interval=%d max_inj=%d cap=%d",
@@ -467,7 +431,7 @@ class DiagInjectMethod(BaseMethod):
         engine = _load_engine(ctx)
         mode_flag = "a" if cfg.runtime.resume else "w"
         with open(records_path, mode_flag, encoding="utf-8") as fh:
-            for s_idx, sample in enumerate(samples):
+            for s_idx, sample in enumerate(materialize_samples(samples)):
                 preview_file: str | None = None
                 if s_idx < diag.save_visual_samples:
                     preview_file = _save_preview_png(
@@ -486,6 +450,7 @@ class DiagInjectMethod(BaseMethod):
                             max_new_tokens=cap,
                         )
                     except Exception as exc:  # noqa: BLE001
+                        failures.append({"id": sample.id, "condition": cond_name, "error": str(exc)})
                         ctx.logger.warning("[error] %s %s: %s", sample.id, cond_name, exc)
                         continue
                     elapsed = time.perf_counter() - t0
@@ -508,4 +473,5 @@ class DiagInjectMethod(BaseMethod):
                         sample.id, cond_name, rec["score"], rec["n_injections"],
                         rec["generated_tokens"], elapsed,
                     )
+        verify_shard(records_path, manifest, failures)
         ctx.logger.info("DONE -> %s", records_path)

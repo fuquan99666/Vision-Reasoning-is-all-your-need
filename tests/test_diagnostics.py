@@ -18,6 +18,7 @@ from vreason.diagnostics.analysis import HUB_SAFE_LIMIT_BYTES, load_diag_records
 from vreason.diagnostics.attention import DEPTH_BANDS, SpanTracker, summarize_attention_trace
 from vreason.diagnostics.datasets import (
     DiagSample,
+    _load_image,
     available_benchmarks,
     detect_image_issue_awareness,
     load_diagnostic_dataset,
@@ -156,6 +157,13 @@ def test_dataset_adapters_tsv_jsonl_parquet(tmp_path):
     assert len(s_pq) == 1
     assert s_pq[0].gold == "A"
     assert s_pq[0].category == "fsp"
+
+
+def test_load_image_accepts_base64_longer_than_path_max():
+    arr = np.random.default_rng(0).integers(0, 256, size=(128, 128, 3), dtype=np.uint8)
+    encoded = _png_b64(Image.fromarray(arr))
+    assert len(encoded) > 4096
+    assert _load_image(encoded).size == (128, 128)
 
 
 def test_scoring_prefers_post_think_and_detects_awareness():

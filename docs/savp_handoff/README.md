@@ -1,8 +1,12 @@
 # SAVP-CoT（`feat/zyy`）架构总览、底层修正与技术手册
 
+> **HRBench 更新** 首次运行请在仓库根目录执行 `python -m vreason.diagnostics.hrbench`。在 `data/hrbench_splits/` 中使用 `dev.tsv` 40 题校准，`pilot10.tsv` 和 `pilot30.tsv` 是其子集。冻结参数后仅用 `eval.tsv` 160 题评测。显式设置 `diag.data_path`，保持 `savp.sample_offset=0`。下文偏移 200 的校准方法仅适用于 MathVista。
+
+[Phase 1 静态视觉池开发结果与复现步骤](PHASE1_STATIC.md)
+
 > **分支**：`feat/zyy`（基于 `feat/naive-solutions` 开发，完全保留 `visualswap`、`diag_*` 与 `naive_*` 模块及单测）  
 > **目标模型**：`Qwen3-VL-8B-Thinking`（主开发/干预对象）+ `Qwen3-VL-8B-Instruct`（对照上限基线）  
-> **锁定评测三件套**：`V*Bench`（191）+ `HRBench-8K`（200）+ `MathVista_MINI`（200），共 **591** 题；校准集使用零重叠切分 `[200:260)`（`sample_offset=200`）。
+> **锁定评测三件套**：`V*Bench`（191）+ `HRBench-8K`（160）+ `MathVista_MINI`（200），共 **551** 题；HRBench 用 dev.tsv 校准，仅 MathVista 使用切分 `[200:260)`（`sample_offset=200`）。
 
 ---
 
@@ -85,7 +89,7 @@ hf download google/siglip2-base-patch16-384 --local-dir models/siglip2-base-patc
 | 评测基准 | CLI 参数切换方式 | 评测样本区间 | 校准专用无重叠切片（H1） |
 | :--- | :--- | :--- | :--- |
 | **V\*Bench** (细粒度感知) | `--set diag.benchmark=vstar dataset.subset=VStarBench dataset.max_samples=191` | 全量 `191` 题 | （全量留作评测，不用作 H1 校准） |
-| **HRBench-8K** (8K 高分) | `--set diag.benchmark=hrbench dataset.subset=HRBench8K dataset.max_samples=200 diag.shuffle_samples=true` | `[0:200)` 共 `200` 题 | `savp.sample_offset=200 dataset.max_samples=60`（`[200:260)`，与评测集零重叠） |
+| **HRBench-8K** (8K 高分) | `--set diag.benchmark=hrbench dataset.subset=HRBench8K diag.data_path=data/hrbench_splits/eval.tsv dataset.max_samples=160 diag.shuffle_samples=false savp.sample_offset=0` | 160 题 | 改用 `diag.data_path=data/hrbench_splits/dev.tsv dataset.max_samples=40 savp.sample_offset=0` |
 | **MathVista\_MINI** (数学防误伤) | `--set diag.benchmark=mathvista_orig dataset.subset=MathVista_MINI dataset.max_samples=200` | `[0:200)` 共 `200` 题 | `savp.sample_offset=200 dataset.max_samples=60`（`[200:260)`，与评测集零重叠） |
 
 > **防截断红线**：所有正式实验默认 `generation.max_new_tokens=8192`（遇 `EOS` 自动停止，简单题不会多算）。若汇总时发现基线或某条件 `Trunc (%) > 10%`，立即追加 `--set generation.max_new_tokens=16384` 重跑并在报告中注明。

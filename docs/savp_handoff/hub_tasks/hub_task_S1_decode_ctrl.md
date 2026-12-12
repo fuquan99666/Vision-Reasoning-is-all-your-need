@@ -10,7 +10,7 @@ Stage 1 先剥离所有外部检测与 KV 裁剪手术，仅保留自校准解�
 - **代码分支**：`Vision-Reasoning-is-all-your-need` 分支 `feat/zyy`
 - **方法与配置**：`savp_cot` + `configs/savp/stage1_decode_ctrl.json`
 - **模型**：`Qwen3-VL-8B-Thinking`
-- **锁定基准**：`V*Bench` (191) + `HRBench-8K` (200) + `MathVista_MINI` (200)
+- **锁定基准**：`V*Bench` (191) + `HRBench-8K` (160) + `MathVista_MINI` (200)
 - **详细操作手册**：`docs/savp_handoff/TODO_AND_STAGE_ROADMAP.md` & `docs/savp_handoff/REMOTE_AGENT_RUNBOOK.md`
 
 ## 标准执行命令
@@ -31,7 +31,7 @@ python -m vreason run savp_cot --model Qwen3-VL-8B-Thinking \
   --set savp.calibration_file=$CALIB dataset.max_samples=30 runtime.resume=true
 python -m vreason summarize savp --root results/s1_ctrl_vstar --plots
 
-# 3. 4 卡并行全量（V*Bench 191 / HRBench-8K 200 / MathVista_MINI 200）
+# 3. 4 卡并行全量（V*Bench 191 / HRBench-8K 160 / MathVista_MINI 200）
 for i in 0 1 2 3; do
   python -m vreason run savp_cot --model Qwen3-VL-8B-Thinking \
     --output results/s1_ctrl_vstar --gpu $i --shard-index $i --shard-count 4 \
@@ -41,7 +41,7 @@ done
 wait
 python -m vreason summarize savp --root results/s1_ctrl_vstar --plots
 
-# 切换 HRBench-8K (200)：--set diag.benchmark=hrbench dataset.subset=HRBench8K dataset.max_samples=200 diag.shuffle_samples=true
+# 切换 HRBench-8K (160)：--set diag.benchmark=hrbench dataset.subset=HRBench8K diag.data_path=data/hrbench_splits/eval.tsv dataset.max_samples=160 diag.shuffle_samples=false savp.sample_offset=0
 # 切换 MathVista_MINI (200)：--set diag.benchmark=mathvista_orig dataset.subset=MathVista_MINI dataset.max_samples=200
 ```
 

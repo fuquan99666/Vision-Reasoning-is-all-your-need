@@ -18,7 +18,7 @@ SaliencyBackendKind = Literal[
 ]
 SinkModeKind = Literal["none", "mask", "prune_kv"]
 ReanchorModeKind = Literal["none", "inplace_mrope", "prcr_append"]
-CalibModeKind = Literal["saliency_check", "fit_thresholds"]
+CalibModeKind = Literal["saliency_check", "fit_thresholds", "phase1_retrieval"]
 TriggerModeKind = Literal[
     "never",
     "periodic",
@@ -28,7 +28,10 @@ TriggerModeKind = Literal[
     "adaptive",
 ]
 
+STATIC_CONDITIONS = frozenset({"savp_static", "random_crop"})
+
 VALID_SAVP_CONDITIONS = frozenset({
+    *STATIC_CONDITIONS,
     # Stage 0 -> Stage 4 progressive presets
     "baseline",
     "early_stop_only",
@@ -113,6 +116,30 @@ class SavpConfig:
     crop_min_side: int = 224
     crop_max_pixels: int = 524288
     save_crop_previews: bool = True
+    saliency_cache_dir: str | None = None
+
+    # Isolated Phase 1 comparison. Legacy pool/H3 profiles are unchanged.
+    retrieval_dir: str | None = None
+    random_repeat: int = 0
+    candidate_threshold: float = 0.20
+    min_density_gain: float = 1.25
+    static_max_area: float = 0.60
+    static_max_zoom: float = 4.0
+    attribute_padding: float = 0.15
+    context_padding: float = 0.25
+    relation_padding: float = 0.10
+    ocr_padding: float = 0.20
+    local_search: bool = True
+    semantic_rerank: bool = True
+    refine_attributes: bool = False
+    # Only affects refined attribute targets. Keep the relation policy invariant.
+    refinement_policy: Literal["full", "off", "top2", "adaptive"] = "full"
+    evidence_gate: Literal["off", "detector", "semantic", "mean_joint", "reliability",
+                           "utility", "combined"] = "off"
+    gate_detector_min: float = 0.50
+    gate_similarity_min: float = 0.08
+    gate_target_tokens: float = 4.0
+    gate_relation_gain: float = 4.0
 
     # --- Module 4A & Trigger Gate: Self-calibrating online entropy --------
     warmup_tokens: int = 32
@@ -169,6 +196,19 @@ class SavpConfig:
         _check(self.crop_min_side >= 16, "savp.crop_min_side must be >= 16")
         _check(self.crop_max_pixels >= 1024, "savp.crop_max_pixels must be >= 1024")
 
+        _check(self.random_repeat >= 0, "savp.random_repeat must be nonnegative")
+        _check(0 <= self.candidate_threshold <= 1, "invalid candidate_threshold")
+        _check(0 < self.static_max_area <= 1 and self.static_max_zoom >= 1, "invalid static crop limits")
+        _check(self.min_density_gain >= 0, "invalid min_density_gain")
+        _check(0 <= self.gate_detector_min <= 1 and -1 <= self.gate_similarity_min <= 1,
+               "invalid evidence gate confidence threshold")
+        _check(self.gate_target_tokens > 0 and self.gate_relation_gain >= 1,
+               "invalid evidence gate utility threshold")
+        if self.evidence_gate in {"semantic", "mean_joint", "reliability", "combined"}:
+            _check(self.semantic_rerank and self.saliency_backend == "gdino_siglip",
+                   "semantic evidence gates require gdino_siglip and semantic_rerank")
+        _check(all(0 <= pad <= 1 for pad in (self.attribute_padding, self.context_padding,
+                                             self.relation_padding, self.ocr_padding)), "invalid static padding")
         _check(self.warmup_tokens >= 4, "savp.warmup_tokens must be >= 4")
         _check(0.0 < self.ema_alpha <= 1.0, "savp.ema_alpha must be in (0, 1]")
         _check(self.z_trig > 0.0, "savp.z_trig must be > 0")
@@ -205,6 +245,8 @@ def resolve_condition_profile(cond_name: str, cfg: SavpConfig) -> ConditionProfi
     sink = cfg.sink_mode if cfg.sink_mode != "none" else "mask"
     reanchor = cfg.reanchor_mode if cfg.reanchor_mode != "none" else "inplace_mrope"
 
+    if cond_name in STATIC_CONDITIONS:
+        return ConditionProfile(name=cond_name, use_static_pool=True, saliency_backend=backend)
     if cond_name == "baseline":
         return ConditionProfile(name=cond_name, saliency_backend="none")
     if cond_name == "early_stop_only":

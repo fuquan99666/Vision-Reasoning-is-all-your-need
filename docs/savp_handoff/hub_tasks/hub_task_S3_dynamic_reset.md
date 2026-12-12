@@ -12,7 +12,7 @@ Stage 3 在静态池之上开启 **Mid-CoT 被动监听动态扩池与分流 Con
 - **代码分支**：`Vision-Reasoning-is-all-your-need` 分支 `feat/zyy`
 - **方法与配置**：`savp_cot` + `configs/savp/stage3_dynamic_pool.json`
 - **模型**：`Qwen3-VL-8B-Thinking` + `grounding-dino-tiny` + `siglip2-base-patch16-384`
-- **锁定基准**：`V*Bench` (191) + `HRBench-8K` (200) + `MathVista_MINI` (200)
+- **锁定基准**：`V*Bench` (191) + `HRBench-8K` (160) + `MathVista_MINI` (200)
 - **详细操作手册**：`docs/savp_handoff/TODO_AND_STAGE_ROADMAP.md` & `docs/savp_handoff/REMOTE_AGENT_RUNBOOK.md`
 
 ## 标准执行命令
@@ -33,7 +33,7 @@ python -m vreason run savp_cot --model Qwen3-VL-8B-Thinking \
   --set savp.calibration_file=$CALIB dataset.max_samples=30 runtime.resume=true
 python -m vreason summarize savp --root results/s3_dyn_vstar --plots
 
-# 3. 4 卡并行全量（V*Bench 191 / HRBench-8K 200 / MathVista_MINI 200）
+# 3. 4 卡并行全量（V*Bench 191 / HRBench-8K 160 / MathVista_MINI 200）
 for i in 0 1 2 3; do
   python -m vreason run savp_cot --model Qwen3-VL-8B-Thinking \
     --output results/s3_dyn_vstar --gpu $i --shard-index $i --shard-count 4 \

@@ -19,6 +19,8 @@ from ..diagnostics.analysis import (
 )
 from ..diagnostics.analysis import run as run_diag_analysis
 from ..paths import RESULTS_DIR
+from .config import STATIC_CONDITIONS
+from .phase1_analysis import analyze_phase1, render_phase1
 
 
 def compute_savp_breakdown(records: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]], list[str]]:
@@ -120,8 +122,10 @@ def run(cfg: SummaryConfig | None = None) -> dict[str, Any]:
         max_cases=cfg.max_cases,
         max_spatial_plots=cfg.max_spatial_plots,
     )
-    summary = run_diag_analysis(cfg)
     records = load_diag_records(root)
+    paired = STATIC_CONDITIONS.issubset(r["condition"] for r in records)
+    phase1 = analyze_phase1(records) if paired else None
+    summary = run_diag_analysis(cfg)
     breakdown, cond_order = compute_savp_breakdown(records)
 
     report_dir = Path(summary["report_dir"])
@@ -130,6 +134,9 @@ def run(cfg: SummaryConfig | None = None) -> dict[str, Any]:
     savp_md_path.write_text(savp_md + "\n", encoding="utf-8")
 
     summary["savp_breakdown"] = breakdown
+    if phase1:
+        summary["phase1"] = phase1
+        (report_dir / "phase1_comparison.md").write_text(render_phase1(phase1), encoding="utf-8")
     summary_json_path = report_dir / "summary.json"
     summary_json_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 

@@ -154,11 +154,20 @@ def extract_visual_subqueries(
       Pure algebra/arithmetic reasoning yields ``[]`` so the runtime skips external detection
       on math-only steps.
     """
-    source_text = question if is_pre_cot else recent_think
+    if is_pre_cot:
+        from .evidence import QuestionEvidenceParser
+
+        spec = QuestionEvidenceParser().parse(question)
+        # Keep both entities before any alternative queries use up the budget.
+        phrases = [target.detector_queries[-1] for target in spec.targets]
+        phrases.extend(t.context_entity for t in spec.targets if t.context_entity)
+        phrases.extend(t.entity for t in spec.targets)
+        return list(dict.fromkeys(phrases))[:max_phrases]
+
+    source_text = recent_think
     # Keep last 2 sentences for mid-CoT so old entities aren't re-queried endlessly.
-    if not is_pre_cot:
-        parts = [p.strip() for p in re.split(r"(?<=[.!?\n])\s+", source_text) if p.strip()]
-        source_text = " ".join(parts[-2:]) if parts else source_text
+    parts = [p.strip() for p in re.split(r"(?<=[.!?\n])\s+", source_text) if p.strip()]
+    source_text = " ".join(parts[-2:]) if parts else source_text
 
     cleaned = _clean_text_for_phrases(source_text)
     if not cleaned:
@@ -201,16 +210,6 @@ def extract_visual_subqueries(
             candidates.append(phrase)
         if len(candidates) >= max_phrases:
             break
-
-    if not candidates and is_pre_cot:
-        # Fallback for short concise VQA questions like "What is on the table?"
-        fallback_words = [
-            w.lower()
-            for w in re.findall(r"[a-zA-Z]{3,}", cleaned)
-            if w.lower() not in _STOP_NOUNS and w.lower() not in _CONCRETE_STOP_SINGLETONS
-        ]
-        if fallback_words:
-            candidates.append(" ".join(fallback_words[:4]))
 
     return candidates[:max_phrases]
 
@@ -429,24 +428,9 @@ def compute_roc_youden(
 
 
 def _load_jsonl_records(path: Path) -> list[dict[str, Any]]:
-    if path.is_file():
-        files = [path]
-    else:
-        files = sorted(path.glob("records*.jsonl"))
-        if not files:
-            files = sorted(path.glob("*.jsonl"))
-    out: dict[tuple[str, str], dict[str, Any]] = {}
-    for fp in files:
-        for line in fp.read_text(encoding="utf-8").splitlines():
-            s = line.strip()
-            if not s:
-                continue
-            try:
-                rec = json.loads(s)
-            except json.JSONDecodeError:
-                continue
-            out[(str(rec.get("id", "")), str(rec.get("condition", "")))] = rec
-    return list(out.values())
+    from ..diagnostics.integrity import audit_results
+
+    return audit_results(path)[0]
 
 
 def calibrate_from_records(
@@ -481,6 +465,9 @@ def calibrate_from_records(
         for r in _load_jsonl_records(Path(instruct_records_path)):
             if str(r.get("condition", "baseline")) in ("baseline", "clean", "instruct"):
                 inst_by_id[str(r.get("id", ""))] = r
+
+    if instruct_records_path and set(inst_by_id) != {r["id"] for r in base_recs}:
+        raise ValueError("Calibration requires identical Thinking and Instruct sample IDs")
 
     victims: list[dict[str, Any]] = []
     beneficiaries: list[dict[str, Any]] = []

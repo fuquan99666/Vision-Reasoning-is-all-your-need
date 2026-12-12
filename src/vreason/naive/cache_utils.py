@@ -115,7 +115,12 @@ def _make_readonly_cache_view_class():
             self._visible_len = (
                 int(visible_len) if visible_len is not None else cache_seq_len(base_cache)
             )
-            self.is_compileable = False
+
+        @property
+        def is_compileable(self) -> bool:
+            # HF Cache exposes a read-only property backed by its own layers.
+            # This view owns no layers and concatenates a dynamic prefix on each update.
+            return False
 
         def get_seq_length(self, layer_idx: int = 0) -> int:
             return self._visible_len

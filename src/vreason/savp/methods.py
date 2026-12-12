@@ -10,7 +10,8 @@ from typing import Any
 
 from ..core.method import BaseMethod, RunContext
 from ..core.registry import register_method
-from ..diagnostics.datasets import DiagSample, load_diagnostic_dataset
+from ..diagnostics.integrity import prepare_run, verify_shard
+from ..diagnostics.datasets import DiagSample, load_diagnostic_dataset, materialize_samples
 from ..diagnostics.methods import (
     _build_record,
     _effective_cap,
@@ -18,10 +19,11 @@ from ..diagnostics.methods import (
     _safe_name,
     _save_preview_png,
     _save_spatial_npz,
-    _write_run_meta,
 )
-from .calibration import calibrate_from_records
+from .calibration import apply_calibration_overrides, calibrate_from_records
 from .engine import Qwen3VLSavpEngine
+from .config import STATIC_CONDITIONS
+from .phase1 import Phase1
 from .saliency import SaliencyExpert, run_saliency_sanity_check
 
 
@@ -33,29 +35,17 @@ def _prepare_savp_samples(ctx: RunContext) -> tuple[list[DiagSample], int]:
         # Temporarily bypass max_samples to slice [offset : offset + max_samples) cleanly.
         ds_full = dataclasses.replace(cfg.dataset, max_samples=None)
         cfg_full = dataclasses.replace(cfg, dataset=ds_full)
-        all_samples = load_diagnostic_dataset(cfg_full)
+        all_samples = load_diagnostic_dataset(cfg_full, defer_images=True)
         end = offset + int(cfg.dataset.max_samples) if cfg.dataset.max_samples is not None else None
         all_samples = all_samples[offset:end]
     else:
-        all_samples = load_diagnostic_dataset(cfg)
+        all_samples = load_diagnostic_dataset(cfg, defer_images=True)
 
     total = len(all_samples)
     if cfg.runtime.smoke:
         all_samples = all_samples[:2]
     sharded = ctx.shard(all_samples)
     return sharded, total
-
-
-def _write_savp_run_meta(out_dir: Path, ctx: RunContext, total_samples: int, shard_samples: int) -> None:
-    _write_run_meta(out_dir, ctx, total_samples=total_samples, shard_samples=shard_samples)
-    meta_path = out_dir / (
-        f"run_meta_shard{ctx.shard_index}of{ctx.shard_count}.json"
-        if ctx.shard_count > 1 else "run_meta.json"
-    )
-    if meta_path.exists():
-        payload = json.loads(meta_path.read_text(encoding="utf-8"))
-        payload.setdefault("config", {})["savp"] = dataclasses.asdict(ctx.cfg.savp)
-        meta_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 def _smoke_savp_cfg(cfg: Any) -> Any:
@@ -105,15 +95,16 @@ class SavpCotMethod(BaseMethod):
             ctx = dataclasses.replace(ctx, cfg=cfg)
 
         diag = cfg.diag
-        savp = cfg.savp
+        savp = apply_calibration_overrides(cfg.savp)
+        cfg = dataclasses.replace(cfg, sections={**cfg.sections, "savp": savp})
+        ctx = dataclasses.replace(ctx, cfg=cfg)
         samples, total = _prepare_savp_samples(ctx)
         out_dir, records_path = _resolve_output_paths(ctx)
-        _write_savp_run_meta(out_dir, ctx, total_samples=total, shard_samples=len(samples))
-
-        done = (
-            ctx.done_keys(path=records_path, fields=("id", "condition"), glob="records*.jsonl")
-            if cfg.runtime.resume else {}
-        )
+        done, manifest = prepare_run(ctx, records_path, samples, total, savp.conditions)
+        failures = []
+        if cfg.runtime.resume and len(done) == len(samples) * len(manifest["conditions"]):
+            ctx.logger.info("Already complete: %s", records_path)
+            return
         cap = _effective_cap(ctx)
         ctx.logger.info(
             "savp_cot model=%s benchmark=%s n=%d/%d offset=%d conds=%s cap=%d",
@@ -123,25 +114,40 @@ class SavpCotMethod(BaseMethod):
 
         engine = _load_savp_engine(ctx)
         saliency_expert = SaliencyExpert(savp, device=engine.device)
-        adaptive_triggers_by_id: dict[str, int] = {}
+        phase = (Phase1(cfg, engine.processor, out_dir / "retrieval", engine.device)
+                 if STATIC_CONDITIONS.intersection(savp.conditions) else None)
+        adaptive_triggers_by_id = {
+            sid: rec["triggers_fired"] for (sid, cond), rec in done.items() if cond == "trig_adaptive"
+        }
 
         mode_flag = "a" if cfg.runtime.resume else "w"
         with open(records_path, mode_flag, encoding="utf-8") as fh:
-            for s_idx, sample in enumerate(samples):
+            for s_idx, sample in enumerate(materialize_samples(samples)):
                 preview_file: str | None = None
                 if s_idx < diag.save_visual_samples:
                     preview_file = _save_preview_png(
                         sample.image, out_dir / "samples" / f"{_safe_name(sample.id)}__orig.png"
                     )
-                for cond_name in savp.conditions:
+                item = None
+                conditions = savp.conditions
+                if phase is not None:
+                    # Rotate order so the baseline is not always the first prefill.
+                    offset = s_idx % len(conditions)
+                    conditions = conditions[offset:] + conditions[:offset]
+                for cond_name in conditions:
                     if (sample.id, cond_name) in done:
                         continue
-                    t0 = time.perf_counter()
                     matched_budget = (
                         adaptive_triggers_by_id.get(sample.id)
                         if cond_name == "trig_random_matched" else None
                     )
                     try:
+                        plan = None
+                        if cond_name in STATIC_CONDITIONS:
+                            if item is None:
+                                item = phase.retrieve(sample)
+                            plan = phase.for_condition(item, cond_name, sample.id)
+                        t0 = time.perf_counter()
                         run_res = engine.generate(
                             question=sample.question,
                             images=[sample.image],
@@ -150,12 +156,24 @@ class SavpCotMethod(BaseMethod):
                             saliency_expert=saliency_expert,
                             max_new_tokens=cap,
                             target_random_triggers=matched_budget,
+                            crop_plan=plan,
                         )
                     except Exception as exc:  # noqa: BLE001
+                        failures.append({"id": sample.id, "condition": cond_name, "error": str(exc)})
                         ctx.logger.warning("[error] %s %s: %s", sample.id, cond_name, exc)
                         continue
 
                     elapsed = time.perf_counter() - t0
+                    if plan is not None:
+                        # Both matched conditions depend on the same proposal and gate.
+                        pipeline_ms = item.detection_ms + item.planning_ms
+                        run_res.extra_metrics.update(
+                            retrieval_key=item.key, cache_hit=item.cache_hit,
+                            evidence_type=item.spec.evidence_type, crop_plan=dataclasses.asdict(plan),
+                            retrieval_ms=round(pipeline_ms, 3), generation_s=round(elapsed, 4),
+                            saliency_latency_ms=round(item.detection_ms, 3),
+                        )
+                        elapsed += pipeline_ms / 1000
                     if cond_name in ("trig_adaptive", "stage3_full", "stage4_full"):
                         adaptive_triggers_by_id[sample.id] = int(
                             run_res.extra_metrics.get("triggers_fired", 0)
@@ -190,6 +208,7 @@ class SavpCotMethod(BaseMethod):
                         rec.get("context_resets", 0),
                         elapsed,
                     )
+        verify_shard(records_path, manifest, failures)
         ctx.logger.info("DONE -> %s", records_path)
 
 
@@ -202,6 +221,13 @@ class SavpCalibMethod(BaseMethod):
         savp = cfg.savp
         out_dir = ctx.output if ctx.output.suffix == "" else ctx.output.parent
         out_dir.mkdir(parents=True, exist_ok=True)
+
+        if savp.calib_mode == "phase1_retrieval":
+            from .phase1 import run_retrieval
+
+            samples, _ = _prepare_savp_samples(ctx)
+            run_retrieval(ctx, samples, out_dir)
+            return
 
         if savp.calib_mode == "saliency_check":
             samples, total = _prepare_savp_samples(ctx)

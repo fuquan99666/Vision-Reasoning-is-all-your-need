@@ -11,12 +11,14 @@ Design highlights:
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
 import random
 import time
+import tempfile
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +51,7 @@ class SaliencyOutput:
     heatmap: np.ndarray | None  # float32 (H_s, W_s) in [0, 1]
     latency_ms: float
     backend_used: str
+    cache_hit: bool = False
 
 
 def resolve_local_or_hf_model(model_id_or_path: str, models_dir: Path | None = None) -> str:
@@ -216,13 +219,13 @@ class SaliencyExpert:
         res = results[0] if results else {}
         boxes = res.get("boxes", [])
         scores = res.get("scores", [])
-        labels = res.get("text_labels") or res.get("labels") or []
+        labels = res.get("text_labels", res.get("labels", []))
 
         out: list[CandidateRegion] = []
         for idx in range(len(boxes)):
             b = boxes[idx].tolist() if hasattr(boxes[idx], "tolist") else list(boxes[idx])
             sc = float(scores[idx].item() if hasattr(scores[idx], "item") else scores[idx])
-            lbl = str(labels[idx]) if idx < len(labels) else phrases[0]
+            lbl = str(labels[idx]) if idx < len(labels) else (phrases[0] if len(phrases) == 1 else "")
             norm_box = (
                 max(0.0, min(1.0, float(b[0]) / max(1, w))),
                 max(0.0, min(1.0, float(b[1]) / max(1, h))),
@@ -242,15 +245,9 @@ class SaliencyExpert:
         out.sort(key=lambda c: c.score, reverse=True)
         return out
 
-    def _compute_siglip_heatmap(self, image: Image.Image, query_text: str) -> np.ndarray:
-        """Compute a 12x12 continuous spatial saliency map via 13-tile single-batch SigLIP-2."""
-        import torch
-
-        proc, model, dev = self._load_siglip()
-        rgb = image.convert("RGB")
-        w, h = rgb.size
-
-        # 1x1 global + 2x2 quadrants + 3x3 fine tiles = 13 crops in one fast forward pass.
+    @staticmethod
+    def tile_boxes(w: int, h: int) -> list[tuple[int, int, int, int]]:
+        """Global view plus four coarse and nine fine tiles with overlap."""
         specs: list[tuple[int, int, int, int]] = [(0, 0, w, h)]
         for grid_n in (2, 3):
             for r in range(grid_n):
@@ -262,9 +259,15 @@ class SaliencyExpert:
                     y1 = min(h, int(((r + 1) / grid_n + 0.08) * h))
                     specs.append((x0, y0, max(x0 + 1, x1), max(y0 + 1, y1)))
 
-        tiles = [rgb.crop(box) for box in specs]
-        text_in = proc(text=[query_text or "main object"], padding="max_length", return_tensors="pt")
-        img_in = proc(images=tiles, return_tensors="pt")
+        return specs
+
+    def similarities(self, images: list[Image.Image], queries: list[str]) -> np.ndarray:
+        """One SigLIP batch, returning cosine similarity for every image/text pair."""
+        import torch
+
+        proc, model, dev = self._load_siglip()
+        text_in = proc(text=queries, truncation=True, padding="max_length", return_tensors="pt")
+        img_in = proc(images=images, return_tensors="pt")
         text_in = {k: (v.to(dev) if torch.is_tensor(v) else v) for k, v in text_in.items()}
         img_in = {k: (v.to(dev) if torch.is_tensor(v) else v) for k, v in img_in.items()}
 
@@ -279,8 +282,17 @@ class SaliencyExpert:
             img_feat = img_feat.float()
             txt_feat = txt_feat / txt_feat.norm(dim=-1, keepdim=True).clamp_min(1e-8)
             img_feat = img_feat / img_feat.norm(dim=-1, keepdim=True).clamp_min(1e-8)
-            sims = (img_feat @ txt_feat.T).squeeze(-1).cpu().numpy()  # (13,)
+            return (img_feat @ txt_feat.T).cpu().numpy()
 
+    def _compute_siglip_heatmap(self, image: Image.Image, query_text: str) -> np.ndarray:
+        w, h = image.size
+        specs = self.tile_boxes(w, h)
+        tiles = [image.crop(box) for box in specs]
+        sims = self.similarities(tiles, [query_text or "main object"])[:, 0]
+        return self.tile_heatmap(w, h, specs, sims)
+
+    @staticmethod
+    def tile_heatmap(w, h, specs, sims) -> np.ndarray:
         # Accumulate differential similarity (tile_sim - global_sim) on a 12x12 spatial grid.
         gh, gw = 12, 12
         accum = np.zeros((gh, gw), dtype=np.float32)
@@ -319,8 +331,49 @@ class SaliencyExpert:
         t0 = time.perf_counter()
         mode = backend or self.cfg.saliency_backend
         top1_nogate = self.cfg.threshold_free_top1 if threshold_free_top1 is None else bool(threshold_free_top1)
-        query_joined = ", ".join(phrases) if phrases else (question_fallback or "key object")
+        if not phrases and mode not in ("none", "random", "grid"):
+            # A full question would reintroduce MCQ choices and answer instructions.
+            return SaliencyOutput(candidates=[], heatmap=None, latency_ms=0.0, backend_used=mode)
+        query_joined = ", ".join(phrases) or "key object"
 
+        def compute() -> SaliencyOutput:
+            return self._detect_uncached(image, phrases, mode, top1_nogate, img_idx, self_attn_fn,
+                                         seed, need_heatmap, query_joined)
+
+        location = self.cfg.saliency_cache_dir
+        if not location or mode not in {"gdino_only", "gdino_siglip", "siglip_only"}:
+            return compute()
+
+        cfg = self.cfg
+        key = [1, image.size, image.mode, phrases, mode, top1_nogate, img_idx, need_heatmap,
+               cfg.gdino_model, cfg.siglip_model, cfg.box_threshold, cfg.text_threshold,
+               cfg.min_area_ratio, cfg.max_area_ratio, cfg.siglip_z_threshold, self._resolve_device()]
+        digest = hashlib.sha256(json.dumps(key).encode())
+        for y in range(0, image.height, 256):
+            digest.update(image.crop((0, y, image.width, min(image.height, y + 256))).tobytes())
+        folder = Path(location)
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / (digest.hexdigest() + ".json")
+        if path.exists():
+            try:
+                saved = json.loads(path.read_text())
+                candidates = [CandidateRegion(**{**row, "bbox": tuple(row["bbox"])})
+                              for row in saved["candidates"]]
+                heatmap = saved["heatmap"]
+                return SaliencyOutput(candidates, None if heatmap is None else np.asarray(heatmap, np.float32),
+                                      (time.perf_counter() - t0) * 1000, mode, cache_hit=True)
+            except (KeyError, TypeError, ValueError):
+                pass  # Rebuild a damaged entry from the source image.
+        out = compute()
+        with tempfile.NamedTemporaryFile("w", dir=folder, delete=False) as f:
+            json.dump({"candidates": [asdict(c) for c in out.candidates],
+                       "heatmap": None if out.heatmap is None else out.heatmap.tolist()}, f)
+        Path(f.name).replace(path)
+        return out
+
+    def _detect_uncached(self, image, phrases, mode, top1_nogate, img_idx, self_attn_fn,
+                         seed, need_heatmap, query_joined):
+        t0 = time.perf_counter()
         if mode == "none":
             return SaliencyOutput(candidates=[], heatmap=None, latency_ms=0.0, backend_used=mode)
 
@@ -473,7 +526,9 @@ def run_saliency_sanity_check(
     sources: dict[str, int] = {}
     records: list[dict[str, Any]] = []
 
-    for idx, sample in enumerate(samples):
+    from ..diagnostics.datasets import materialize_samples
+
+    for idx, sample in enumerate(materialize_samples(samples)):
         phrases = extract_visual_subqueries("", sample.question, is_pre_cot=True, max_phrases=3)
         out = expert.detect(
             sample.image,
@@ -505,6 +560,7 @@ def run_saliency_sanity_check(
             "admitted_slots": len(admitted),
             "reject_reasons": rejects,
             "latency_ms": round(out.latency_ms, 2),
+            "cache_hit": out.cache_hit,
         })
         if idx < max_previews:
             vis = _draw_saliency_preview(sample.image, out.candidates, admitted, cfg.crop_padding_ratio)

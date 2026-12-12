@@ -20,6 +20,8 @@ from typing import Any
 
 from ..core.method import BaseMethod, RunContext
 from ..core.registry import register_method
+from ..diagnostics.datasets import materialize_samples
+from ..diagnostics.integrity import prepare_run, verify_shard
 from ..diagnostics.methods import (
     _build_record,
     _effective_cap,
@@ -28,7 +30,6 @@ from ..diagnostics.methods import (
     _safe_name,
     _save_preview_png,
     _save_spatial_npz,
-    _write_run_meta,
 )
 from .config import parse_cot_window_condition, parse_mrope_condition
 from .engine import Qwen3VLNaiveEngine
@@ -51,19 +52,6 @@ def _load_naive_engine(ctx: RunContext) -> Qwen3VLNaiveEngine:
     return Qwen3VLNaiveEngine(model, proc, ctx.spec, device=hf.device_name(0))
 
 
-def _write_naive_run_meta(out_dir, ctx: RunContext, total_samples: int, shard_samples: int) -> None:
-    """Write ``run_meta*.json`` including both ``diag`` and ``naive`` config sections."""
-    _write_run_meta(out_dir, ctx, total_samples=total_samples, shard_samples=shard_samples)
-    meta_path = out_dir / (
-        f"run_meta_shard{ctx.shard_index}of{ctx.shard_count}.json"
-        if ctx.shard_count > 1 else "run_meta.json"
-    )
-    if meta_path.exists():
-        payload = json.loads(meta_path.read_text(encoding="utf-8"))
-        payload.setdefault("config", {})["naive"] = dataclasses.asdict(ctx.cfg.naive)
-        meta_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-
-
 def _run_naive_suite(
     ctx: RunContext,
     *,
@@ -81,12 +69,11 @@ def _run_naive_suite(
     diag = cfg.diag
     samples, total = _prepare_samples(ctx)
     out_dir, records_path = _resolve_output_paths(ctx)
-    _write_naive_run_meta(out_dir, ctx, total_samples=total, shard_samples=len(samples))
-
-    done = (
-        ctx.done_keys(path=records_path, fields=("id", "condition"), glob="records*.jsonl")
-        if cfg.runtime.resume else {}
-    )
+    done, manifest = prepare_run(ctx, records_path, samples, total, conditions)
+    failures = []
+    if cfg.runtime.resume and len(done) == len(samples) * len(manifest["conditions"]):
+        ctx.logger.info("Already complete: %s", records_path)
+        return
     cap = _effective_cap(ctx)
     ctx.logger.info(
         "%s model=%s benchmark=%s n=%d/%d conds=%s cap=%d",
@@ -97,7 +84,7 @@ def _run_naive_suite(
     engine = _load_naive_engine(ctx)
     mode_flag = "a" if cfg.runtime.resume else "w"
     with open(records_path, mode_flag, encoding="utf-8") as fh:
-        for s_idx, sample in enumerate(samples):
+        for s_idx, sample in enumerate(materialize_samples(samples)):
             preview_file: str | None = None
             if s_idx < diag.save_visual_samples:
                 preview_file = _save_preview_png(
@@ -117,6 +104,7 @@ def _run_naive_suite(
                         max_new_tokens=cap,
                     )
                 except Exception as exc:  # noqa: BLE001 - isolate one sample/condition failure
+                    failures.append({"id": sample.id, "condition": cond_name, "error": str(exc)})
                     ctx.logger.warning("[error] %s %s: %s", sample.id, cond_name, exc)
                     continue
 
@@ -141,6 +129,7 @@ def _run_naive_suite(
                     sample.id, cond_name, rec["score"], rec["generated_tokens"],
                     rec["truncated"], elapsed,
                 )
+    verify_shard(records_path, manifest, failures)
     ctx.logger.info("DONE -> %s", records_path)
 
 

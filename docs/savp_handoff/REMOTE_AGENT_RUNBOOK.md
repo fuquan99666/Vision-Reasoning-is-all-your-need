@@ -1,5 +1,7 @@
 # SAVP-CoT 远程 GPU 服务器 / Agent 一键执行手册
 
+> **HRBench 更新** 首次运行请在仓库根目录执行 `python -m vreason.diagnostics.hrbench`。在 `data/hrbench_splits/` 中使用 `dev.tsv` 40 题校准，`pilot10.tsv` 和 `pilot30.tsv` 是其子集。冻结参数后仅用 `eval.tsv` 160 题评测。显式设置 `diag.data_path`，保持 `savp.sample_offset=0`。下文偏移 200 的校准方法仅适用于 MathVista。
+
 本文档提供在 GPU 服务器上从环境安装、模型下载、冒烟验证到 **Stage 0–4 + H1–H5 全量实验** 的可直接复制命令，以及可直接派发给远程 GPU Agent 的执行 Prompt。
 
 ---
@@ -61,7 +63,7 @@ python -m vreason summarize savp --root results/smoke_savp_real --plots
 
 > **三基准切换后缀速查**（将下方 `<BENCH_OVERRIDES>` 替换为对应行即可）：
 > - **V\*Bench (191)**：默认即 `vstar`，无需追加（或显式 `--set diag.benchmark=vstar dataset.subset=VStarBench dataset.max_samples=191`）
-> - **HRBench-8K (200)**：`--set diag.benchmark=hrbench dataset.subset=HRBench8K dataset.max_samples=200 diag.shuffle_samples=true`
+> - **HRBench-8K (160)**：`--set diag.benchmark=hrbench dataset.subset=HRBench8K diag.data_path=data/hrbench_splits/eval.tsv dataset.max_samples=160 diag.shuffle_samples=false savp.sample_offset=0`
 > - **MathVista\_MINI (200)**：`--set diag.benchmark=mathvista_orig dataset.subset=MathVista_MINI dataset.max_samples=200`
 >
 > **30 题 Pilot 零浪费技巧**：先加 `dataset.max_samples=30 runtime.resume=true` 跑完看表，确认参数无需调整后，恢复 `max_samples=191/200` 并保持 `runtime.resume=true` 续跑，前 30 题自动跳过复用！
@@ -75,7 +77,7 @@ python -m vreason run savp_calib --model Qwen3-VL-8B-Thinking --output results/s
   --config configs/savp/stage0_saliency_check.json
 python -m vreason run savp_calib --model Qwen3-VL-8B-Thinking --output results/s0_sal_hrbench --gpu 0 \
   --config configs/savp/stage0_saliency_check.json \
-  --set diag.benchmark=hrbench dataset.subset=HRBench8K diag.shuffle_samples=true
+  --set diag.benchmark=hrbench dataset.subset=HRBench8K diag.data_path=data/hrbench_splits/pilot30.tsv diag.shuffle_samples=false
 python -m vreason run savp_calib --model Qwen3-VL-8B-Thinking --output results/s0_sal_mathvista --gpu 0 \
   --config configs/savp/stage0_saliency_check.json \
   --set diag.benchmark=mathvista_orig dataset.subset=MathVista_MINI
@@ -194,7 +196,7 @@ python -m vreason summarize savp --root results/h5_instruct_vstar
   3. docs/savp_handoff/REMOTE_AGENT_RUNBOOK.md
 - 目标模型：Qwen3-VL-8B-Thinking（及 Qwen3-VL-8B-Instruct 基线对照）
 - 外部检测模型：IDEA-Research/grounding-dino-tiny 与 google/siglip2-base-patch16-384（放于 $VREASON_ROOT/models/）
-- 锁定基准：V*Bench (191) + HRBench-8K (200) + MathVista_MINI (200)；校准集使用 savp.sample_offset=200 dataset.max_samples=60
+- 锁定基准：V*Bench (191) + HRBench-8K (160) + MathVista_MINI (200)；校准集使用 savp.sample_offset=200 dataset.max_samples=60
 - 可用 GPU：<GPU_IDS>（如 0 或 0,1,2,3）
 
 【必须遵守的操作规范与红线】

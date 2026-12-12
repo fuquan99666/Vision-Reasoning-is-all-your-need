@@ -25,7 +25,7 @@ import json
 import random
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -33,7 +33,7 @@ from PIL import Image
 
 from ..core.data import clean, is_nan, maybe_list, pil_from
 from ..paths import DATA_DIR
-from ..plugins.visualswap.parsers import parse_pred
+from ..plugins.visualswap.parsers import extract_answer_line, parse_pred
 from ..plugins.visualswap.scoring import (
     gold_rhs_number,
     is_var_equation,
@@ -58,7 +58,7 @@ class DiagSample:
 
     id: str
     benchmark: str
-    image: Image.Image
+    image: Image.Image | Path
     question: str
     kind: Literal["mcq", "open"]
     gold: str
@@ -81,6 +81,8 @@ class DiagScore:
     truncated: bool
     issue_aware: bool
     issue_evidence: tuple[str, ...] = ()
+    incomplete_think: bool = False
+    incomplete_answer: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -88,6 +90,9 @@ class DiagScore:
             "pred": self.pred,
             "has_think_end": self.has_think_end,
             "truncated": self.truncated,
+            "incomplete_think": self.incomplete_think,
+            "incomplete_answer": self.incomplete_answer,
+            "unparsed": self.pred is None,
             "issue_aware": self.issue_aware,
             "issue_evidence": list(self.issue_evidence),
         }
@@ -162,65 +167,74 @@ def score_diag_sample(
     output_text: str | None,
     think_end: str = "</think>",
     hit_max_tokens: bool = False,
+    expect_think: bool = False,
 ) -> DiagScore:
-    """Score a diagnostic generation against ``sample.gold`` and extract metadata."""
-    think_text, answer_text, has_think_end = split_think_and_answer(output_text, think_end)
-    truncated = bool(hit_max_tokens and not has_think_end)
-    issue_aware, evidence = detect_image_issue_awareness(output_text, think_end)
+    """Score a completed final answer. A length stop is a failure in either phase."""
+    text = (output_text or "").strip()
+    think, answer, closed = split_think_and_answer(text, think_end)
+    unfinished = not closed and (expect_think or "<think>" in text)
+    if not closed and not unfinished:  # Instruct has no thought delimiter.
+        think, answer = "", text
+    aware, evidence = detect_image_issue_awareness(text, think_end)
+    incomplete_answer = not unfinished and (hit_max_tokens or not answer)
 
-    if not output_text or not output_text.strip():
+    def result(pred: Any = None, score: float = 0.0) -> DiagScore:
         return DiagScore(
-            score=0.0, pred=None, think_text=think_text, answer_text=answer_text,
-            has_think_end=has_think_end, truncated=truncated,
-            issue_aware=issue_aware, issue_evidence=evidence,
+            score=score, pred=pred, think_text=think, answer_text=answer,
+            has_think_end=closed, truncated=hit_max_tokens, issue_aware=aware,
+            issue_evidence=evidence, incomplete_think=unfinished, incomplete_answer=incomplete_answer,
         )
 
-    # Prefer the post-</think> answer segment when available; fall back to full text.
-    eval_text = answer_text if answer_text else output_text
+    if unfinished or incomplete_answer:
+        return result()
+
+    # Never search the thought prefix or accept a stray letter/number in the rationale.
+    last = answer.splitlines()[-1].strip()
+    # A final explicit correction takes precedence over a box earlier in the answer.
+    explicit = extract_answer_line(last)
+    final = (explicit or last).strip(" \t*$。.").strip()
     gold = sample.gold
-
     if sample.kind == "mcq":
-        choices = sample.choices if sample.choices else None
-        pred = parse_pred(eval_text, "mcq", choices)
-        if pred is None and eval_text != output_text:
-            pred = parse_pred(output_text, "mcq", choices)
-        if pred is None and choices:
-            pred = map_number_to_choice(eval_text, choices)
-        sc = score_mcq_letter(pred, gold)
-        return DiagScore(
-            score=sc, pred=pred, think_text=think_text, answer_text=answer_text,
-            has_think_end=has_think_end, truncated=truncated,
-            issue_aware=issue_aware, issue_evidence=evidence,
-        )
+        letter = re.fullmatch(r"\(?([A-J])\)?", final, re.I)
+        pred = letter[1].upper() if letter else None
+        if not pred and sample.choices:
+            matches = [chr(65 + i) for i, c in enumerate(sample.choices)
+                       if c.strip().casefold() == final.casefold()]
+            if len(matches) == 1:
+                pred = matches[0]
+            elif re.fullmatch(r"[-+]?[\d,.]+", final):
+                pred = map_number_to_choice(final, sample.choices)
+        return result(pred, score_mcq_letter(pred, gold))
 
-    # Open-ended numeric / symbolic / text scoring (aligned with VisualSwap rules).
     if is_var_equation(gold):
-        sc = score_expr(eval_text, gold)
-        pred = eval_text.strip()[-160:]
-    else:
-        rhs_num = gold_rhs_number(gold)
-        if rhs_num is not None:
-            from ..plugins.visualswap.parsers import extract_final_number
-
-            pn = extract_final_number(eval_text)
-            if pn is None and eval_text != output_text:
-                pn = extract_final_number(output_text)
-            sc = 1.0 if (pn is not None and abs(pn - rhs_num) <= 1e-2 * max(1.0, abs(rhs_num))) else 0.0
-            pred = pn
-        else:
-            pred = parse_pred(eval_text, "open", None)
-            if pred is None and eval_text != output_text:
-                pred = parse_pred(output_text, "open", None)
-            sc = score_open(pred, gold, sample.answer_type, sample.precision)
-
-    return DiagScore(
-        score=sc, pred=pred, think_text=think_text, answer_text=answer_text,
-        has_think_end=has_think_end, truncated=truncated,
-        issue_aware=issue_aware, issue_evidence=evidence,
-    )
+        return result(final, score_expr(final, gold))
+    rhs_num = gold_rhs_number(gold)
+    if sample.answer_type == "list":
+        pred = maybe_list(final)
+        if isinstance(pred, list):
+            return result(pred, float(pred == maybe_list(gold)))
+        return result()
+    if sample.answer_type == "text":
+        return result(final, score_open(final, gold, "text"))
+    if not re.fullmatch(r"[-+]?(?:\d+(?:,\d{3})*(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?%?", final):
+        if rhs_num is not None or sample.answer_type in ("integer", "float"):
+            return result()
+        return result(final, float(final.casefold() == gold.casefold()))
+    pred = parse_pred(final, "open", None)
+    if rhs_num is not None:
+        return result(pred, float(pred is not None and abs(pred - rhs_num) <= 1e-2 * max(1.0, abs(rhs_num))))
+    return result(pred, score_open(pred, gold, sample.answer_type, sample.precision))
 
 
 # --------------------------------------------------------------------------- image & prompt helpers
+
+def _is_file(path: Path) -> bool:
+    # Raw base64 images can exceed PATH_MAX, making is_file() raise OSError.
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
 
 def _load_image(raw: Any, image_root: Path | None = None) -> Image.Image:
     if isinstance(raw, Image.Image):
@@ -228,12 +242,14 @@ def _load_image(raw: Any, image_root: Path | None = None) -> Image.Image:
     if isinstance(raw, (bytes, bytearray, dict)):
         return pil_from(raw)
     if isinstance(raw, str):
+        if len(raw) > 4096:
+            return pil_from(raw)
         candidate = Path(raw)
-        if candidate.is_file():
+        if _is_file(candidate):
             return Image.open(candidate).convert("RGB")
         if image_root is not None:
             rel = image_root / raw
-            if rel.is_file():
+            if _is_file(rel):
                 return Image.open(rel).convert("RGB")
         # Otherwise treat as base64 string (VLMEvalKit TSV convention).
         return pil_from(raw)
@@ -249,13 +265,13 @@ def _format_mcq_question(
     text = question.strip()
     if options:
         # Only append options block if not already present in the question text.
-        has_options = bool(re.search(r"(?m)^\s*[A-D]\s*[.):]", text))
+        has_options = bool(re.search(r"(?m)^\s*\(?[A-J]\s*[.):]", text))
         if not has_options:
             opt_lines = "\n".join(f"{letter}. {val}" for letter, val in options)
             text = f"{text}\nOptions:\n{opt_lines}"
     if append_instruction and mcq_instruction:
         low = text.lower()
-        if "answer:" not in low and "option letter" not in low:
+        if "answer:" not in low and "option letter" not in low and "answer with the option" not in low:
             text = f"{text}\n{mcq_instruction}"
     return text
 
@@ -333,7 +349,12 @@ def _row_to_sample(
             raw_img = parsed_imgs[0]
     if isinstance(raw_img, list) and raw_img:
         raw_img = raw_img[0]
-    image = _load_image(raw_img, image_root=image_root)
+    if (benchmark_name == "HRBench" and isinstance(raw_img, str) and len(raw_img) < 4096
+            and _is_file((image_root or Path(".")) / raw_img)):
+        # Keep HR images out of memory until after selection and sharding.
+        image = (image_root or Path(".")) / raw_img
+    else:
+        image = _load_image(raw_img, image_root=image_root)
 
     question_raw = str(row.get("question") or row.get("query_cot") or row.get("text") or "").strip()
     options, choices = _extract_options_from_row(row)
@@ -474,6 +495,7 @@ def _load_hrbench(
     mcq_instruction: str | None, append_mcq_instruction: bool,
 ) -> list[DiagSample]:
     candidates = [
+        DATA_DIR / "hrbench_splits" / "eval.tsv",
         DATA_DIR / "hrbench" / "HRBench8K.tsv",
         DATA_DIR / "hrbench" / "hr_bench_8k.tsv",
         DATA_DIR / "HRBench8K.tsv",
@@ -526,7 +548,16 @@ register_benchmark("tsv", _load_generic_tsv)
 register_benchmark("jsonl", _load_generic_jsonl)
 
 
-def load_diagnostic_dataset(cfg) -> list[DiagSample]:
+def materialize_samples(samples):
+    """Decode one local HR image at a time without retaining it in the full list."""
+    for sample in samples:
+        if isinstance(sample.image, Path):
+            yield replace(sample, image=_load_image(str(sample.image)))
+        else:
+            yield sample
+
+
+def load_diagnostic_dataset(cfg, *, defer_images: bool = False) -> list[DiagSample]:
     """Load and optionally subsample ``DiagSample`` rows from ``ExperimentConfig``."""
     diag = cfg.diag
     ds_cfg = cfg.dataset
@@ -552,4 +583,4 @@ def load_diagnostic_dataset(cfg) -> list[DiagSample]:
         rng.shuffle(samples)
     if ds_cfg.max_samples is not None:
         samples = samples[: ds_cfg.max_samples]
-    return samples
+    return samples if defer_images else list(materialize_samples(samples))

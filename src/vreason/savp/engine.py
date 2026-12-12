@@ -13,6 +13,8 @@ from __future__ import annotations
 import inspect
 import math
 import random
+import time
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -52,7 +54,8 @@ from .calibration import (
     is_paragraph_boundary,
     is_sentence_boundary,
 )
-from .config import ConditionProfile, SavpConfig, resolve_condition_profile
+from .config import STATIC_CONDITIONS, ConditionProfile, SavpConfig, resolve_condition_profile
+from .static_pool import CropPlan
 from .pool import CropSlot, StructuredVisualPool
 from .saliency import SaliencyExpert
 
@@ -357,6 +360,7 @@ class Qwen3VLSavpEngine:
         saliency_expert: SaliencyExpert | None = None,
         max_new_tokens: int | None = None,
         target_random_triggers: int | None = None,
+        crop_plan: CropPlan | None = None,
     ) -> SavpRunResult:
         """Run one full SAVP-CoT generation episode under ``condition``."""
         import torch
@@ -374,13 +378,20 @@ class Qwen3VLSavpEngine:
         expert = saliency_expert or SaliencyExpert(savp_cfg, device=self.device)
 
         pool = StructuredVisualPool(orig_image, max_slots=savp_cfg.max_slots)
+        crop_cache_hit = False
         saliency_calls = 0
         saliency_latency_ms = 0.0
 
         # ------------------------------------------------------------------ Phase 1: Pre-CoT Visual Pool
-        static_crops: list[Any] = []
+        if (condition in STATIC_CONDITIONS) != (crop_plan is not None):
+            raise ValueError("savp_static and random_crop require a precomputed CropPlan")
         need_init_saliency = profile.use_static_pool or (profile.sink_mode != "none")
-        if need_init_saliency and profile.saliency_backend != "none":
+        if crop_plan is not None:
+            slot = crop_plan.slot(orig_image, savp_cfg.retrieval_dir)
+            crop_cache_hit = bool(slot and slot.crop_img.info.get("savp_cache_hit"))
+            if slot is not None:
+                pool.slots.append(slot)
+        elif need_init_saliency and profile.saliency_backend != "none":
             pre_phrases = extract_visual_subqueries("", question, is_pre_cot=True, max_phrases=3)
             need_hmap = profile.sink_mode != "none"
             sal_out = expert.detect(
@@ -398,14 +409,14 @@ class Qwen3VLSavpEngine:
             pool.global_slots[0].saliency_map = sal_out.heatmap
             if profile.use_static_pool:
                 for cand in sal_out.candidates:
-                    ok, _reason, slot = pool.try_admit(
+                    pool.try_admit(
                         cand,
                         step=0,
                         cfg=savp_cfg,
                         threshold_free_override=profile.threshold_free_top1,
                     )
-                    if ok and slot is not None:
-                        static_crops.append(slot.crop_img)
+        # Bind only the final admitted slots, after all upgrades and replacements.
+        static_crops = [slot.crop_img for slot in pool.slots]
 
         prompt = build_single_turn_prompt(
             self.processor,
@@ -437,6 +448,14 @@ class Qwen3VLSavpEngine:
             vision_end_id=self.vision_end_id,
             tokenizer=self.tokenizer,
         )
+
+        visual_counts = [len(run) for run in span_tracker.image_orig_runs]
+        if crop_plan is not None:
+            expected = [crop_plan.global_tokens]
+            if crop_plan.box:
+                expected.append(crop_plan.crop_tokens)
+            if visual_counts != expected:
+                raise ValueError(f"Processor changed the visual budget: {visual_counts} vs {expected}")
 
         # Bind static crop slots to their native prefill KV runs.
         for c_idx, slot in enumerate(pool.slots):
@@ -541,13 +560,33 @@ class Qwen3VLSavpEngine:
                     self._core.rope_deltas = None
 
                 # ---------------------------------------------------------- Phase 2: Initial Prefill
-                prefill_out = self.model(**inputs, use_cache=True)
+                # Host timings include the synchronizing rope delta read below.
+                prefill_start = time.perf_counter()
+                vision_events = []
+                visual = getattr(self._core, "visual", None)
+                with ExitStack() as hooks:
+                    if (STATIC_CONDITIONS.intersection(savp_cfg.conditions) and visual is not None
+                            and str(self.device).startswith("cuda")):
+                        def mark_vision(*args):
+                            event = torch.cuda.Event(enable_timing=True)
+                            event.record(torch.cuda.current_stream(self.device))
+                            vision_events.append(event)
+
+                        hooks.callback(visual.register_forward_pre_hook(mark_vision).remove)
+                        hooks.callback(visual.register_forward_hook(mark_vision).remove)
+                    prefill_out = self.model(**inputs, use_cache=True)
                 past_kv = _get_cache_from_output(prefill_out)
                 rope_deltas = getattr(self._core, "rope_deltas", None) if grid_thw is not None else None
                 prefill_rope_pos = prefill_len + (
                     int(rope_deltas.reshape(-1)[0].item()) if rope_deltas is not None else 0
                 )
                 cur_rope = float(prefill_rope_pos)
+                prefill_ms = (time.perf_counter() - prefill_start) * 1000
+                vision_ms = None
+                if vision_events:
+                    vision_events[-1].synchronize()
+                    vision_ms = sum(start.elapsed_time(end)
+                                    for start, end in zip(vision_events[::2], vision_events[1::2]))
                 kv_len = prefill_len
                 verify_cache_span_invariant(past_kv, span_tracker)
 
@@ -1153,6 +1192,9 @@ class Qwen3VLSavpEngine:
         dyn_cnt = sum(1 for s in pool.slots if s.mounted and s.t_added > 0)
         extra = {
             "savp_condition": condition,
+            "visual_token_counts": visual_counts,
+            "prefill_ms": round(prefill_ms, 3),
+            "vision_ms": round(vision_ms, 3) if vision_ms is not None else None,
             "saliency_backend": profile.saliency_backend,
             "early_stopped": early_stopped,
             "early_stop_reason": early_stop_reason,
@@ -1176,6 +1218,7 @@ class Qwen3VLSavpEngine:
             "apcd_applied_steps": apcd_applied_steps,
             "apcd_skipped_singleton_steps": apcd_skipped_singleton_steps,
             "apcd_flip_argmax_steps": apcd_flip_argmax_steps,
+            "crop_cache_hit": crop_cache_hit,
             "saliency_calls": saliency_calls,
             "saliency_latency_ms": round(saliency_latency_ms, 2),
         }

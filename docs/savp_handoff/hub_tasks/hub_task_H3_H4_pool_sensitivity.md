@@ -14,7 +14,7 @@
 - **代码分支**：`Vision-Reasoning-is-all-your-need` 分支 `feat/zyy`
 - **方法与配置**：`savp_cot` + `configs/savp/exp_h3_write_gate.json`（H3）、`configs/savp/stage4_full_ablation.json`（H4 单变量 `--set` 扫描）
 - **模型**：`Qwen3-VL-8B-Thinking` + `grounding-dino-tiny` + `siglip2-base-patch16-384`
-- **锁定基准**：`V*Bench` (191) + `HRBench-8K` (200) + `MathVista_MINI` (200)
+- **锁定基准**：`V*Bench` (191) + `HRBench-8K` (160) + `MathVista_MINI` (200)
 - **详细操作手册**：`docs/savp_handoff/TODO_AND_STAGE_ROADMAP.md` & `docs/savp_handoff/REMOTE_AGENT_RUNBOOK.md`
 
 ## 标准执行命令
