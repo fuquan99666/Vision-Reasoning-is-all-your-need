@@ -10,12 +10,13 @@ Integrates all 4 SAVP-CoT modules with the 5 architectural pitfall fixes:
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import math
 import random
 import time
 from contextlib import ExitStack
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 import numpy as np
@@ -54,7 +55,8 @@ from .calibration import (
     is_paragraph_boundary,
     is_sentence_boundary,
 )
-from .config import STATIC_CONDITIONS, ConditionProfile, SavpConfig, resolve_condition_profile
+from .replay import FIXED_TOKENS, FixedReplay
+from .config import PLANNED_CONDITIONS, ConditionProfile, SavpConfig, resolve_condition_profile
 from .static_pool import CropPlan
 from .pool import CropSlot, StructuredVisualPool
 from .saliency import SaliencyExpert
@@ -350,6 +352,34 @@ class Qwen3VLSavpEngine:
         ds_cat = [torch.cat(lst, dim=0) for lst in ds_per_layer] if ds_per_layer else None
         return embeds, pos, cur, vis_mask, ds_cat, img_rel_all, slot_bindings
 
+    def _verify_replay(self, inputs, generated_ids, actual):
+        """Smoke only: independently recompute the entire multimodal prefix without KV."""
+        import torch
+
+        grid = inputs["image_grid_thw"]
+        patches = int(grid[-1].prod().item())
+        pixels = inputs["pixel_values"]
+        count = patches // self.spatial_merge_size**2
+        suffix = generated_ids + [self.vision_start_id] + [self.image_token_id]*count + [self.vision_end_id]
+        ids = inputs["input_ids"]
+        ids = torch.cat([ids, ids.new_tensor([suffix])], dim=1)
+        previous = self._core.rope_deltas
+        try:
+            self._core.rope_deltas = None
+            reference = self.model(
+                input_ids=ids, attention_mask=torch.ones_like(ids),
+                image_grid_thw=torch.cat([grid, grid[-1:]]),
+                pixel_values=torch.cat([pixels, pixels[-patches:]]),
+                use_cache=False, logits_to_keep=1,
+            ).logits[:, -1, :]
+        finally:
+            self._core.rope_deltas = previous
+        p, q = actual.float().softmax(-1), reference.float().softmax(-1)
+        return dict(max_logit_error=float((actual.float()-reference.float()).abs().max()),
+                    max_probability_error=float((p-q).abs().max()),
+                    total_variation=float((p-q).abs().sum()/2),
+                    same_argmax=bool(p.argmax() == q.argmax()))
+
     def generate(
         self,
         *,
@@ -383,8 +413,9 @@ class Qwen3VLSavpEngine:
         saliency_latency_ms = 0.0
 
         # ------------------------------------------------------------------ Phase 1: Pre-CoT Visual Pool
-        if (condition in STATIC_CONDITIONS) != (crop_plan is not None):
-            raise ValueError("savp_static and random_crop require a precomputed CropPlan")
+        if (condition in PLANNED_CONDITIONS) != (crop_plan is not None):
+            raise ValueError("CropPlan must be supplied exactly for planned conditions")
+        replay = FixedReplay(crop_plan.crop_tokens) if condition == "replay_fixed" else None
         need_init_saliency = profile.use_static_pool or (profile.sink_mode != "none")
         if crop_plan is not None:
             slot = crop_plan.slot(orig_image, savp_cfg.retrieval_dir)
@@ -565,7 +596,21 @@ class Qwen3VLSavpEngine:
                 vision_events = []
                 visual = getattr(self._core, "visual", None)
                 with ExitStack() as hooks:
-                    if (STATIC_CONDITIONS.intersection(savp_cfg.conditions) and visual is not None
+                    if replay and replay.crop_tokens:
+                        # A is the last image in prefill. Retain its features, never its LM KV.
+                        if visual is None or not self._accepts_deepstack or len(pool.slots) != 1:
+                            raise ValueError("Replay requires one crop and Qwen3-VL DeepStack")
+                        def retain_crop(module, args, output):
+                            features, layers = _extract_image_and_deepstack(output)
+                            if not layers or any(x.shape[0] != sum(visual_counts) for x in [features, *layers]):
+                                raise ValueError("Unexpected prefill vision layout")
+                            crop = pool.slots[0]
+                            crop.image_embeds = features[-replay.crop_tokens:].detach().clone()
+                            crop.deepstack_embeds = [x[-replay.crop_tokens:].detach().clone() for x in layers]
+                            crop.grid_thw = grid_thw[-1]
+                        hooks.callback(visual.register_forward_hook(retain_crop).remove)
+
+                    if (PLANNED_CONDITIONS.intersection(savp_cfg.conditions) and visual is not None
                             and str(self.device).startswith("cuda")):
                         def mark_vision(*args):
                             event = torch.cuda.Event(enable_timing=True)
@@ -1117,6 +1162,38 @@ class Qwen3VLSavpEngine:
                             spatial_max_snapshots=diag.spatial_max_snapshots,
                         )
 
+                    if replay and replay.after_commit(
+                        step, thinking=in_think,
+                        remaining_context=self._lang.config.max_position_embeddings - kv_len,
+                        remaining_generation=cap - len(generated_ids),
+                    ):
+                        before = int(past_kv.get_seq_length())
+                        if before != kv_len or before != span_tracker.total_len:
+                            raise ValueError("Replay prefix length mismatch")
+                        block, positions, end, mask, layers, indices, _ = self._build_visual_mount_chunk(
+                            slots=[pool.slots[0]], cue_text="", start_rope_pos=int(cur_rope))
+                        cur_logits, past_kv = self._forward_lm_chunk(
+                            inputs_embeds=block, position_ids=positions, past_key_values=past_kv,
+                            kv_len=before, visual_pos_masks=mask, deepstack_visual_embeds=layers)
+                        kv_len = int(past_kv.get_seq_length())
+                        replay.confirm(step, kv_len - before)
+                        span_tracker.append_injected(kv_len - before, image_rel_indices=indices)
+                        events.append(dict(
+                            mode="replay_fixed", trigger="fixed", injection_idx=0, step=step,
+                            committed_tokens=len(generated_ids), kv_start=before, kv_end=kv_len,
+                            chunk_len=kv_len-before, image_tokens=len(indices),
+                            image_span=[before+indices[0], before+indices[-1]+1],
+                            rope_start=int(cur_rope), rope_end=end, deepstack_layers=len(layers),
+                        ))
+                        if savp_cfg.replay_verify:
+                            events[-1]["verification"] = self._verify_replay(inputs, generated_ids, cur_logits)
+                        cur_rope = float(end)
+                        ref_count += 1
+                        trigger_reasons.append("fixed")
+                        annotated_parts.append(_decode_keep_think(self.tokenizer, pending_ids))
+                        pending_ids.clear()
+                        annotated_parts.append(f"\n[REPLAY A @step {step}]\n")
+
                     # C. Answer-Step Pool Contrastive Decoding (APCD)
                     if (
                         profile.use_apcd
@@ -1222,6 +1299,15 @@ class Qwen3VLSavpEngine:
             "saliency_calls": saliency_calls,
             "saliency_latency_ms": round(saliency_latency_ms, 2),
         }
+        if condition in ("savp_static", "replay_fixed"):
+            extra["prefix_token_ids"] = generated_ids[:FIXED_TOKENS]
+            extra["crop_rgb_sha256"] = hashlib.sha256(static_crops[0].tobytes()).hexdigest() if static_crops else None
+        if replay:
+            if replay.inserted_step is None and replay.skip_reason is None:
+                replay.skip_reason = "generation_limit" if hit_max_tokens else "eos"
+            extra["replay"] = asdict(replay)
+            extra["replay_visual_tokens"] = replay.crop_tokens if events else 0
+            extra["replay_delimiter_tokens"] = 2 if events else 0
         diag_res = DiagRunResult(
             output_text=output_text,
             annotated_text=annotated_text,

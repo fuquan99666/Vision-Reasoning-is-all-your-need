@@ -29,9 +29,10 @@ TriggerModeKind = Literal[
 ]
 
 STATIC_CONDITIONS = frozenset({"savp_static", "random_crop"})
+PLANNED_CONDITIONS = STATIC_CONDITIONS | {"replay_fixed"}
 
 VALID_SAVP_CONDITIONS = frozenset({
-    *STATIC_CONDITIONS,
+    *PLANNED_CONDITIONS,
     # Stage 0 -> Stage 4 progressive presets
     "baseline",
     "early_stop_only",
@@ -120,6 +121,7 @@ class SavpConfig:
 
     # Isolated Phase 1 comparison. Legacy pool/H3 profiles are unchanged.
     retrieval_dir: str | None = None
+    replay_verify: bool = False
     random_repeat: int = 0
     candidate_threshold: float = 0.20
     min_density_gain: float = 1.25
@@ -245,7 +247,7 @@ def resolve_condition_profile(cond_name: str, cfg: SavpConfig) -> ConditionProfi
     sink = cfg.sink_mode if cfg.sink_mode != "none" else "mask"
     reanchor = cfg.reanchor_mode if cfg.reanchor_mode != "none" else "inplace_mrope"
 
-    if cond_name in STATIC_CONDITIONS:
+    if cond_name in PLANNED_CONDITIONS:
         return ConditionProfile(name=cond_name, use_static_pool=True, saliency_backend=backend)
     if cond_name == "baseline":
         return ConditionProfile(name=cond_name, saliency_backend="none")

@@ -1,5 +1,7 @@
 # SAVP-CoT（`feat/zyy`）架构总览、底层修正与技术手册
 
+> 课程汇报与下一轮开发请先看 [SAVER 故事线、Dev45 证据与两天实验计划](SAVER_REPORT_PLAN.md)。下文保留早期完整技术方案，本轮仅使用已有的 45 道开发题。
+
 > **HRBench 更新** 首次运行请在仓库根目录执行 `python -m vreason.diagnostics.hrbench`。在 `data/hrbench_splits/` 中使用 `dev.tsv` 40 题校准，`pilot10.tsv` 和 `pilot30.tsv` 是其子集。冻结参数后仅用 `eval.tsv` 160 题评测。显式设置 `diag.data_path`，保持 `savp.sample_offset=0`。下文偏移 200 的校准方法仅适用于 MathVista。
 
 [Phase 1 静态视觉池开发结果与复现步骤](PHASE1_STATIC.md)

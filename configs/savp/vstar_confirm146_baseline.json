@@ -1,0 +1,27 @@
+{
+  "dataset": {
+    "subset": "VStarBench",
+    "max_samples": 146
+  },
+  "generation": {
+    "max_new_tokens": 2048,
+    "temperature": 0.0,
+    "top_p": 1.0,
+    "top_k": -1,
+    "max_pixels": 4194304,
+    "min_pixels": 65536
+  },
+  "diag": {
+    "benchmark": "vstar",
+    "data_path": "results/savp_plan/confirm146.jsonl",
+    "image_root": "data/vstar",
+    "append_mcq_instruction": false,
+    "trace_attention": false,
+    "save_spatial_maps": false,
+    "save_visual_samples": 0,
+    "seed": 0
+  },
+  "savp": {
+    "conditions": ["baseline"]
+  }
+}

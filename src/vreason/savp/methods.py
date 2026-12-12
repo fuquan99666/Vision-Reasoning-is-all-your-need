@@ -22,7 +22,7 @@ from ..diagnostics.methods import (
 )
 from .calibration import apply_calibration_overrides, calibrate_from_records
 from .engine import Qwen3VLSavpEngine
-from .config import STATIC_CONDITIONS
+from .config import PLANNED_CONDITIONS
 from .phase1 import Phase1
 from .saliency import SaliencyExpert, run_saliency_sanity_check
 
@@ -115,7 +115,7 @@ class SavpCotMethod(BaseMethod):
         engine = _load_savp_engine(ctx)
         saliency_expert = SaliencyExpert(savp, device=engine.device)
         phase = (Phase1(cfg, engine.processor, out_dir / "retrieval", engine.device)
-                 if STATIC_CONDITIONS.intersection(savp.conditions) else None)
+                 if PLANNED_CONDITIONS.intersection(savp.conditions) else None)
         adaptive_triggers_by_id = {
             sid: rec["triggers_fired"] for (sid, cond), rec in done.items() if cond == "trig_adaptive"
         }
@@ -143,7 +143,7 @@ class SavpCotMethod(BaseMethod):
                     )
                     try:
                         plan = None
-                        if cond_name in STATIC_CONDITIONS:
+                        if cond_name in PLANNED_CONDITIONS:
                             if item is None:
                                 item = phase.retrieve(sample)
                             plan = phase.for_condition(item, cond_name, sample.id)

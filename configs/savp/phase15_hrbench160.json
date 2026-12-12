@@ -1,0 +1,46 @@
+{
+  "dataset": {
+    "subset": "HRBench8K",
+    "max_samples": 160
+  },
+  "generation": {
+    "max_new_tokens": 2048,
+    "temperature": 0.0,
+    "max_pixels": 4194304,
+    "min_pixels": 65536
+  },
+  "runtime": {
+    "resume": true
+  },
+  "diag": {
+    "benchmark": "hrbench",
+    "data_path": "data/hrbench_splits/eval.tsv",
+    "image_root": "data/hrbench",
+    "shuffle_samples": false,
+    "append_mcq_instruction": true,
+    "trace_attention": false,
+    "save_spatial_maps": false,
+    "save_visual_samples": 12,
+    "seed": 0
+  },
+  "savp": {
+    "conditions": ["baseline", "savp_static"],
+    "calib_mode": "phase1_retrieval",
+    "retrieval_dir": "results/savp_phase15_hrbench160/retrieval",
+    "max_slots": 1,
+    "crop_max_pixels": 524288,
+    "saliency_backend": "gdino_siglip",
+    "candidate_threshold": 0.2,
+    "box_threshold": 0.3,
+    "enable_context_reset": false,
+    "sink_mode": "none",
+    "reanchor_mode": "none",
+    "refine_attributes": true,
+    "refinement_policy": "full",
+    "evidence_gate": "combined",
+    "gate_detector_min": 0.35,
+    "gate_similarity_min": 0.08,
+    "gate_target_tokens": 4.0,
+    "gate_relation_gain": 4.0
+  }
+}
