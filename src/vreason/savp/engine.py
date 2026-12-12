@@ -55,8 +55,9 @@ from .calibration import (
     is_paragraph_boundary,
     is_sentence_boundary,
 )
-from .replay import FIXED_TOKENS, FixedReplay
-from .config import PLANNED_CONDITIONS, ConditionProfile, SavpConfig, resolve_condition_profile
+from .replay import FIXED_TOKENS, ReflectionSignal, ReplaySchedule
+from .config import (COMPRESSED, EXPERIMENTS, PLANNED_CONDITIONS, REGROUND, REPLAY_CONDITIONS,
+                     SEMANTIC, VIEW_CONDITIONS, ConditionProfile, SavpConfig, resolve_condition_profile)
 from .static_pool import CropPlan
 from .pool import CropSlot, StructuredVisualPool
 from .saliency import SaliencyExpert
@@ -352,6 +353,104 @@ class Qwen3VLSavpEngine:
         ds_cat = [torch.cat(lst, dim=0) for lst in ds_per_layer] if ds_per_layer else None
         return embeds, pos, cur, vis_mask, ds_cat, img_rel_all, slot_bindings
 
+    def _view_forward(self, inputs, generated_ids, images, kinds, start, verify):
+        """Rebuild with separate native vision blocks and explicit M-RoPE positions."""
+        import torch
+
+        ip = self.processor.image_processor
+        original_grid = inputs["image_grid_thw"]
+        if images:
+            batch = ip(images=images, return_tensors="pt")
+            grid = batch["image_grid_thw"].to(self.device)
+            pixels = batch["pixel_values"].to(self.device)
+        else:
+            grid, pixels = original_grid[:0], inputs["pixel_values"][:0]
+        if len(grid) != len(kinds) or len(original_grid) not in (1, 2):
+            raise ValueError("Unexpected view count")
+        first = int(original_grid[0].prod())
+        offset = 0
+        for kind, g in zip(kinds, grid):
+            index = 0 if kind == "G" else 1
+            if kind not in ("small", "new") and not torch.equal(g, original_grid[index]):
+                raise ValueError("Replay grid changed")
+            patches = int(g.prod())
+            if kind in ("A", "G"):
+                src = first if index else 0
+                if not torch.equal(pixels[offset:offset+patches], inputs["pixel_values"][src:src+patches]):
+                    raise ValueError("Replayed patches differ from prefill")
+            offset += patches
+        blocks, suffix, spans = [], [], []
+        end = start
+        for g in grid:
+            pos, end = make_vision_block_positions(end, g, self.spatial_merge_size, device=self.device)
+            blocks.append(pos)
+            n = int(g.prod()) // self.spatial_merge_size**2
+            spans.append([len(suffix)+1, len(suffix)+1+n])
+            suffix.extend([self.vision_start_id, *([self.image_token_id]*n), self.vision_end_id])
+        ids = inputs["input_ids"]
+        prefix, delta = self._core.get_rope_index(ids, image_grid_thw=inputs["image_grid_thw"])
+        if ids.shape[1] + int(delta.item()) + len(generated_ids) != start:
+            raise ValueError("Invalid view position")
+        text = torch.arange(start-len(generated_ids), start, device=ids.device).expand(3, 1, -1)
+        pos = torch.cat([prefix, text, *blocks], dim=-1)
+        ids = torch.cat([ids, ids.new_tensor([generated_ids + suffix])], dim=1)
+        all_grid = torch.cat([inputs["image_grid_thw"], grid])
+        all_pixels = torch.cat([inputs["pixel_values"], pixels])
+        args = dict(input_ids=ids, attention_mask=torch.ones_like(ids), image_grid_thw=all_grid,
+                    pixel_values=all_pixels, logits_to_keep=1)
+        layers = []
+        def check_features(module, args, output):
+            features, deep = _extract_image_and_deepstack(output)
+            count = int(all_grid.prod(dim=1).sum()) // self.spatial_merge_size**2
+            if not deep or any(x.shape[0] != count for x in [features, *deep]):
+                raise ValueError("Invalid replay DeepStack")
+            layers.append(len(deep))
+        with self._core.visual.register_forward_hook(check_features):
+            out = self.model(**args, position_ids=pos, use_cache=True)
+        actual = out.logits[:, -1, :]
+        meta = dict(grid=grid.tolist(), deepstack_layers=layers[0],
+                    rgb=[hashlib.sha256(im.convert("RGB").tobytes()).hexdigest() for im in images])
+        if verify:
+            native, delta = self._core.get_rope_index(ids, image_grid_thw=all_grid)
+            if not torch.equal(native, pos) or ids.shape[1] + int(delta.item()) != end:
+                raise ValueError("Native replay position mismatch")
+            # Independent batch processing vs one image at a time.
+            singles = [ip(images=[im], return_tensors="pt") for im in images]
+            reference_pixels = torch.cat([x["pixel_values"] for x in singles]).to(self.device) if images else pixels
+            if not torch.equal(reference_pixels, pixels):
+                raise ValueError("Image batch preprocessing changed")
+            previous = self._core.rope_deltas
+            try:
+                self._core.rope_deltas = None
+                reference = self.model(**args, use_cache=False).logits[:, -1, :]
+            finally:
+                self._core.rope_deltas = previous
+            meta["verification"] = self._compare_logits(actual, reference)
+        return actual, _get_cache_from_output(out), end, spans, meta
+
+    def _recompute_replay(self, inputs, generated_ids, positions, end):
+        """Rebuild the whole cache with explicit replay positions and original pixels."""
+        import torch
+
+        grid = inputs["image_grid_thw"]
+        patches = int(grid[-1].prod().item())
+        pixels = inputs["pixel_values"]
+        ids = inputs["input_ids"]
+        prefix, delta = self._core.get_rope_index(ids, image_grid_thw=grid)
+        start = ids.shape[1] + int(delta.item())
+        text = torch.arange(start, start + len(generated_ids), device=ids.device).expand(3, 1, -1)
+        pos = torch.cat([prefix, text, positions], dim=-1)
+        if int(pos.max()) + 1 != end:
+            raise ValueError("Replay RoPE continuation mismatch")
+        image = [self.image_token_id] * (positions.shape[-1] - 2)
+        suffix = generated_ids + [self.vision_start_id, *image, self.vision_end_id]
+        ids = torch.cat([ids, ids.new_tensor([suffix])], dim=1)
+        out = self.model(input_ids=ids, position_ids=pos, attention_mask=torch.ones_like(ids),
+                         image_grid_thw=torch.cat([grid, grid[-1:]]),
+                         pixel_values=torch.cat([pixels, pixels[-patches:]]),
+                         use_cache=True, logits_to_keep=1)
+        return out.logits[:, -1, :], _get_cache_from_output(out)
+
     def _verify_replay(self, inputs, generated_ids, actual):
         """Smoke only: independently recompute the entire multimodal prefix without KV."""
         import torch
@@ -374,6 +473,10 @@ class Qwen3VLSavpEngine:
             ).logits[:, -1, :]
         finally:
             self._core.rope_deltas = previous
+        return self._compare_logits(actual, reference)
+
+    @staticmethod
+    def _compare_logits(actual, reference):
         p, q = actual.float().softmax(-1), reference.float().softmax(-1)
         return dict(max_logit_error=float((actual.float()-reference.float()).abs().max()),
                     max_probability_error=float((p-q).abs().max()),
@@ -391,6 +494,7 @@ class Qwen3VLSavpEngine:
         max_new_tokens: int | None = None,
         target_random_triggers: int | None = None,
         crop_plan: CropPlan | None = None,
+        initial_candidates=(),
     ) -> SavpRunResult:
         """Run one full SAVP-CoT generation episode under ``condition``."""
         import torch
@@ -415,7 +519,42 @@ class Qwen3VLSavpEngine:
         # ------------------------------------------------------------------ Phase 1: Pre-CoT Visual Pool
         if (condition in PLANNED_CONDITIONS) != (crop_plan is not None):
             raise ValueError("CropPlan must be supplied exactly for planned conditions")
-        replay = FixedReplay(crop_plan.crop_tokens) if condition == "replay_fixed" else None
+        replay = None
+        first_spike = None
+        reflection = ReflectionSignal() if condition == "replay_reflection" else None
+        multi = condition in VIEW_CONDITIONS
+        adaptive = condition == "replay_adaptive"
+        small = None
+        decision = {}
+        replacement = None
+        semantic = None
+        if condition in REGROUND or condition in SEMANTIC:
+            from .evidence import QuestionEvidenceParser
+            from .evidence_query import IDENTITY, clauses, model_request, request_for
+            from .reground import RECOVER, reground
+            from .retrieval import EvidenceRetriever
+            from .static_pool import EvidenceCropPlanner
+            spec = QuestionEvidenceParser().parse(question)
+            searcher = EvidenceRetriever(savp_cfg, device=self.device)
+            planner = EvidenceCropPlanner(cfg, self.processor.image_processor)
+        if condition in COMPRESSED and crop_plan.box:
+            from .views import compressed_global
+            ip = self.processor.image_processor
+            small = compressed_global(orig_image, COMPRESSED[condition], ip.patch_size * ip.merge_size)
+        use_global = condition in ("replay_global", "replay_joint", "replay_joint_pool") or small is not None
+        use_pool = condition in ("replay_local_pool", "replay_joint_pool")
+        entropy_mode = multi or condition == "replay_entropy"
+        if multi and not savp_cfg.replay_recompute:
+            raise ValueError("Global and pooled replay require replay_recompute=true")
+        if condition in REPLAY_CONDITIONS:
+            replay = ReplaySchedule(
+                crop_plan.crop_tokens,
+                entropy_threshold=savp_cfg.z_trig if entropy_mode else None,
+                global_tokens=(small.width * small.height // (ip.patch_size * ip.merge_size)**2
+                               if small is not None else crop_plan.global_tokens if use_global else 0),
+                global_only=condition == "replay_global",
+                reflection=reflection is not None,
+            )
         need_init_saliency = profile.use_static_pool or (profile.sink_mode != "none")
         if crop_plan is not None:
             slot = crop_plan.slot(orig_image, savp_cfg.retrieval_dir)
@@ -448,6 +587,15 @@ class Qwen3VLSavpEngine:
                     )
         # Bind only the final admitted slots, after all upgrades and replacements.
         static_crops = [slot.crop_img for slot in pool.slots]
+        views = None
+        if (use_pool or condition in SEMANTIC or adaptive) and static_crops:
+            from .views import build_views
+            views = build_views(orig_image, crop_plan, static_crops[0], savp_cfg)
+            if condition in SEMANTIC or adaptive:
+                from .semantic_pool import SemanticPool
+                feature_start = time.perf_counter()
+                semantic = SemanticPool(searcher, views)
+                feature_ms = (time.perf_counter()-feature_start)*1000
 
         prompt = build_single_turn_prompt(
             self.processor,
@@ -596,7 +744,7 @@ class Qwen3VLSavpEngine:
                 vision_events = []
                 visual = getattr(self._core, "visual", None)
                 with ExitStack() as hooks:
-                    if replay and replay.crop_tokens:
+                    if replay and replay.crop_tokens and not multi:
                         # A is the last image in prefill. Retain its features, never its LM KV.
                         if visual is None or not self._accepts_deepstack or len(pool.slots) != 1:
                             raise ValueError("Replay requires one crop and Qwen3-VL DeepStack")
@@ -1162,37 +1310,139 @@ class Qwen3VLSavpEngine:
                             spatial_max_snapshots=diag.spatial_max_snapshots,
                         )
 
+                    # Probe the next prediction before sampling. Only the distribution
+                    # actually used for decoding enters the tracker on the next step.
+                    next_z = None
+                    if ((condition == "savp_static" or entropy_mode) and in_think
+                            and first_spike is None and entropy_tracker.warmed_up):
+                        h = _logits_entropy(cur_logits)
+                        next_z = entropy_tracker.preview_z(h)
+                        if next_z > savp_cfg.z_trig:
+                            first_spike = dict(prediction_step=step+1, entropy=h, z=next_z)
+                    look_again = False
+                    if reflection and in_think and replay.signal_step is None:
+                        look_again = reflection.feed(self.tokenizer.decode([next_token]))
+                    if (condition in ("replay_rebuild", "replay_rebuild_all") and first_spike and not decision
+                            and (crop_plan.box or condition == "replay_rebuild_all")
+                            and in_think and len(generated_ids) < cap):
+                        prior = cur_logits
+                        cur_logits, past_kv, end, _, meta = self._view_forward(
+                            inputs, generated_ids, [], [], int(cur_rope), savp_cfg.replay_verify)
+                        if int(past_kv.get_seq_length()) != kv_len or end != int(cur_rope):
+                            raise ValueError("Control changed KV length or position")
+                        decision = dict(action="rebuild", committed=len(generated_ids),
+                                        delta=self._compare_logits(prior, cur_logits), **meta)
+                        replay.signal_step = step
+                        replay.skip_reason = "control"
+                    if (condition in REGROUND and in_think and not decision and
+                            len(generated_ids) < cap and (crop_plan.box or crop_plan.reason in RECOVER)):
+                        prefix = self.tokenizer.decode(generated_ids)
+                        identity = bool(IDENTITY.search(clauses(prefix)))
+                        spike = next_z is not None and next_z > savp_cfg.z_trig
+                        # Late policy waits for an actual identity cue, except when A is missing.
+                        if condition == "replay_late" and crop_plan.box:
+                            spike = identity
+                            next_z = None
+                        if spike and spec.targets:
+                            decision = dict(committed=len(generated_ids), identity=identity,
+                                            trigger="identity" if condition=="replay_late" and crop_plan.box else "entropy")
+                            if decision["trigger"] == "identity":
+                                replay.entropy_threshold = None
+                                replay.reflection = True
+                                look_again = True
+                            if (condition == "replay_demand" or adaptive) and crop_plan.box and not identity:
+                                decision.update(reason="use_pool", calls=0)
+                            else:
+                                req = request_for(spec, question, prefix, static=condition=="replay_search")
+                                if condition == "replay_r2" or adaptive:
+                                    req, decision["branch"] = model_request(
+                                        self, orig_image, question, prefix, req, gen_cfg)
+                                replacement, trace = reground(searcher, planner, orig_image, spec,
+                                                              crop_plan, initial_candidates, req)
+                                decision.update(trace)
+                                saliency_calls += trace["calls"]
+                                if replacement:
+                                    replay.crop_tokens = replacement.crop_tokens
+                                if adaptive and replay.crop_tokens:
+                                    from .views import compressed_global
+                                    ip = self.processor.image_processor
+                                    unit = ip.patch_size * ip.merge_size
+                                    small = compressed_global(orig_image, 512, unit)
+                                    replay.global_tokens = small.width * small.height // unit**2
+                                    use_global = True
                     if replay and replay.after_commit(
-                        step, thinking=in_think,
+                        look_again=look_again,
+                        next_z=next_z,
+                        step=step, thinking=in_think,
                         remaining_context=self._lang.config.max_position_embeddings - kv_len,
                         remaining_generation=cap - len(generated_ids),
                     ):
                         before = int(past_kv.get_seq_length())
                         if before != kv_len or before != span_tracker.total_len:
                             raise ValueError("Replay prefix length mismatch")
-                        block, positions, end, mask, layers, indices, _ = self._build_visual_mount_chunk(
-                            slots=[pool.slots[0]], cue_text="", start_rope_pos=int(cur_rope))
-                        cur_logits, past_kv = self._forward_lm_chunk(
-                            inputs_embeds=block, position_ids=positions, past_key_values=past_kv,
-                            kv_len=before, visual_pos_masks=mask, deepstack_visual_embeds=layers)
+                        meta = {}
+                        label = "A"
+                        if multi:
+                            images_to_add = [small or orig_image] if use_global else []
+                            kinds = ["small" if small else "G"] if use_global else []
+                            if not replay.global_only:
+                                if replacement:
+                                    local = replacement.slot(orig_image).crop_img
+                                    label = "new"
+                                    meta.update(view_box=replacement.box, reason="regrounded")
+                                else:
+                                    local = static_crops[0]
+                                if semantic and not use_global:
+                                    prefix = self.tokenizer.decode(generated_ids)
+                                    req = request_for(spec, question, prefix, static=condition=="replay_s1")
+                                    label, scores = semantic.select(req.query)
+                                    local = views[label][1]
+                                    decision.update(query=req.query, scores=scores, selected=label,
+                                                    committed=len(generated_ids), feature_ms=feature_ms)
+                                    meta.update(view_box=views[label][0], available=list(views))
+                                elif views and use_pool:
+                                    from .views import choose_view
+                                    label, reason = choose_view(views, self.tokenizer.decode(generated_ids), question)
+                                    local = views[label][1]
+                                    meta.update(reason=reason, view_box=views[label][0], available=list(views))
+                                images_to_add.append(local)
+                                kinds.append(label)
+                            label = "+".join(kinds)
+                            cur_logits, past_kv, end, spans, info = self._view_forward(
+                                inputs, generated_ids, images_to_add, kinds, int(cur_rope), savp_cfg.replay_verify)
+                            meta.update(info, views=kinds)
+                        else:
+                            block, positions, end, mask, layers, indices, _ = self._build_visual_mount_chunk(
+                                slots=[pool.slots[0]], cue_text="", start_rope_pos=int(cur_rope))
+                            if savp_cfg.replay_recompute:
+                                cur_logits, past_kv = self._recompute_replay(inputs, generated_ids, positions, end)
+                            else:
+                                cur_logits, past_kv = self._forward_lm_chunk(
+                                    inputs_embeds=block, position_ids=positions, past_key_values=past_kv,
+                                    kv_len=before, visual_pos_masks=mask, deepstack_visual_embeds=layers)
+                            spans = [[indices[0], indices[-1]+1]]
+                            meta["deepstack_layers"] = len(layers)
+                            if savp_cfg.replay_verify:
+                                meta["verification"] = self._verify_replay(inputs, generated_ids, cur_logits)
                         kv_len = int(past_kv.get_seq_length())
                         replay.confirm(step, kv_len - before)
-                        span_tracker.append_injected(kv_len - before, image_rel_indices=indices)
+                        for a, b in spans:
+                            span_tracker.append_injected(b-a+2, image_rel_indices=list(range(1, b-a+1)))
+                        absolute = [[before+a, before+b] for a, b in spans]
                         events.append(dict(
-                            mode="replay_fixed", trigger="fixed", injection_idx=0, step=step,
+                            mode=condition, trigger=decision.get("trigger", "entropy") if multi else condition.removeprefix("replay_"),
+                            recomputed=savp_cfg.replay_recompute, injection_idx=0, step=step,
                             committed_tokens=len(generated_ids), kv_start=before, kv_end=kv_len,
-                            chunk_len=kv_len-before, image_tokens=len(indices),
-                            image_span=[before+indices[0], before+indices[-1]+1],
-                            rope_start=int(cur_rope), rope_end=end, deepstack_layers=len(layers),
+                            chunk_len=kv_len-before, image_tokens=replay.visual_tokens,
+                            image_spans=absolute, image_span=absolute[0] if len(spans)==1 else None,
+                            rope_start=int(cur_rope), rope_end=end, **meta,
                         ))
-                        if savp_cfg.replay_verify:
-                            events[-1]["verification"] = self._verify_replay(inputs, generated_ids, cur_logits)
                         cur_rope = float(end)
                         ref_count += 1
-                        trigger_reasons.append("fixed")
+                        trigger_reasons.append(events[-1]["trigger"])
                         annotated_parts.append(_decode_keep_think(self.tokenizer, pending_ids))
                         pending_ids.clear()
-                        annotated_parts.append(f"\n[REPLAY A @step {step}]\n")
+                        annotated_parts.append(f"\n[REPLAY {label} @step {step}]\n")
 
                     # C. Answer-Step Pool Contrastive Decoding (APCD)
                     if (
@@ -1299,15 +1549,19 @@ class Qwen3VLSavpEngine:
             "saliency_calls": saliency_calls,
             "saliency_latency_ms": round(saliency_latency_ms, 2),
         }
-        if condition in ("savp_static", "replay_fixed"):
+        if condition == "savp_static" or replay:
+            extra["first_spike"] = first_spike
+            extra["decoded_ids"] = generated_ids
             extra["prefix_token_ids"] = generated_ids[:FIXED_TOKENS]
             extra["crop_rgb_sha256"] = hashlib.sha256(static_crops[0].tobytes()).hexdigest() if static_crops else None
         if replay:
             if replay.inserted_step is None and replay.skip_reason is None:
                 replay.skip_reason = "generation_limit" if hit_max_tokens else "eos"
+            if condition in EXPERIMENTS:
+                extra["decision"] = decision
             extra["replay"] = asdict(replay)
-            extra["replay_visual_tokens"] = replay.crop_tokens if events else 0
-            extra["replay_delimiter_tokens"] = 2 if events else 0
+            extra["replay_visual_tokens"] = replay.visual_tokens if events else 0
+            extra["replay_delimiter_tokens"] = replay.delimiters if events else 0
         diag_res = DiagRunResult(
             output_text=output_text,
             annotated_text=annotated_text,
@@ -1326,5 +1580,6 @@ class Qwen3VLSavpEngine:
             diag=diag_res,
             extra_metrics=extra,
             pool_slots=pool.to_meta_list(),
-            crop_images=[(s.slot_id, s.crop_img) for s in pool.slots if s.mounted],
+            crop_images=[(s.slot_id, s.crop_img) for s in pool.slots if s.mounted]
+                        + ([(2, local)] if condition in (REGROUND | SEMANTIC) and events else []),
         )

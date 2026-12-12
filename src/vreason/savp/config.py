@@ -29,7 +29,13 @@ TriggerModeKind = Literal[
 ]
 
 STATIC_CONDITIONS = frozenset({"savp_static", "random_crop"})
-PLANNED_CONDITIONS = STATIC_CONDITIONS | {"replay_fixed"}
+COMPRESSED = {"replay_c256": 256, "replay_c512": 512}
+SEMANTIC = frozenset({"replay_s1", "replay_s2"})
+REGROUND = frozenset({"replay_search", "replay_r1", "replay_r2", "replay_demand", "replay_late", "replay_adaptive"})
+EXPERIMENTS = SEMANTIC | REGROUND | set(COMPRESSED) | {"replay_rebuild", "replay_rebuild_all"}
+VIEW_CONDITIONS = EXPERIMENTS | frozenset({"replay_global", "replay_joint", "replay_local_pool", "replay_joint_pool"})
+REPLAY_CONDITIONS = VIEW_CONDITIONS | frozenset({"replay_fixed", "replay_entropy", "replay_reflection"})
+PLANNED_CONDITIONS = STATIC_CONDITIONS | REPLAY_CONDITIONS
 
 VALID_SAVP_CONDITIONS = frozenset({
     *PLANNED_CONDITIONS,
@@ -121,6 +127,7 @@ class SavpConfig:
 
     # Isolated Phase 1 comparison. Legacy pool/H3 profiles are unchanged.
     retrieval_dir: str | None = None
+    replay_recompute: bool = False
     replay_verify: bool = False
     random_repeat: int = 0
     candidate_threshold: float = 0.20

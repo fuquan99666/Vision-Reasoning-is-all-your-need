@@ -242,6 +242,10 @@ class OnlineEntropyTracker:
     def history(self) -> list[float]:
         return self._history
 
+    def preview_z(self, entropy: float) -> float:
+        """Score a prospective distribution without adding it to the history."""
+        return (entropy - self.mu) / max(self.sigma, 0.08) if self.warmed_up else 0.0
+
     def observe(self, entropy: float, think_step: int) -> EntropyObservation:
         h = float(max(0.0, entropy))
         self._history.append(h)
@@ -266,7 +270,7 @@ class OnlineEntropyTracker:
                 warmed_up=self.warmed_up,
             )
 
-        z = (h - self.mu) / max(self.sigma, 0.08)
+        z = self.preview_z(h)
         # Update running baseline ONLY on non-spike steps so sharp uncertainty bursts remain salient.
         if z <= self.cfg.z_trig:
             a = self.cfg.ema_alpha

@@ -1,5 +1,7 @@
 # Vision Reasoning inference framework
 
+> **SAVER-Active / SAVER-Full**　[版本入口、复现命令与 VLM 视觉推理观察](docs/savp_handoff/SAVER_VLM_OBSERVATIONS.md) · [实验明细](docs/savp_handoff/SAVER_DYNAMIC_SEARCH.md)
+
 A small, typed inference framework for vision-language models. The **core**
 owns model loading, generation, record validation, configuration and the
 method lifecycle; **algorithms are plugins** registered by name. The original

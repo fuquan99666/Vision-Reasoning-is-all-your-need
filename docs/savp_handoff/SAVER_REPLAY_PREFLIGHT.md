@@ -1,5 +1,7 @@
 # E3 固定重放 · CPU 预检
 
+> **GPU 复查**　下方增量实现未通过 8B 数值检查。复现正式实验请使用[完整前缀重算命令](SAVER_REPLAY_DEV45.md)。
+
 依据 [Top-K 检查](SAVER_TOPK_DEV45.md)，先验证 A→A。仅用 pilot24 与 dev_extra21。以下为 E2 轨迹推算和 CPU 测试，没有 E3 动态评分。
 
 ## 复现

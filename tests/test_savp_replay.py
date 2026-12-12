@@ -5,6 +5,37 @@ from vreason.savp.replay import FixedReplay
 
 
 class FixedReplayTest(unittest.TestCase):
+    def test_reflection(self):
+        from vreason.savp.replay import ReflectionSignal, ReplaySchedule
+
+        signal = ReflectionSignal()
+        replay = ReplaySchedule(6, reflection=True)
+        for step, piece in enumerate(["Wait, let me check. Let's look at the second image.",
+                                      " Check", " the second image", " ag", "ain"]):
+            request = replay.after_commit(step, thinking=True, remaining_context=18,
+                                          remaining_generation=10, look_again=signal.feed(piece))
+            self.assertEqual(request, step == 4)
+        replay.confirm(4, 8)
+
+    def test_entropy_signal(self):
+        from vreason.savp.calibration import OnlineEntropyTracker
+        from vreason.savp.config import SavpConfig
+
+        tracker = OnlineEntropyTracker(SavpConfig())
+        replay = FixedReplay(6, entropy_threshold=2.0)
+        self.assertEqual(tracker.preview_z(10), 0)
+        for step in range(32):
+            tracker.observe(0, step)
+        kwargs = dict(thinking=True, remaining_context=18, remaining_generation=10)
+        self.assertFalse(replay.after_commit(31, next_z=tracker.preview_z(.16), **kwargs))
+        tracker.observe(.16, 32)
+        before = tracker.mu, tracker.sigma
+        z = tracker.preview_z(1)
+        self.assertEqual(before, (tracker.mu, tracker.sigma))
+        self.assertTrue(replay.after_commit(32, next_z=z, **kwargs))
+        replay.confirm(32, 8)
+        self.assertFalse(replay.after_commit(33, next_z=z, **kwargs))
+
     def test_boundary(self):
         replay = FixedReplay(6)
         for step in range(32):
@@ -148,6 +179,29 @@ class FixedReplayTest(unittest.TestCase):
             self.assertLess(check["total_variation"], 1e-5)
             torch.testing.assert_close(logits[32], reference, atol=1e-5, rtol=1e-5)
             self.check_records(static, dynamic)
+            full_cfg = load_experiment_config(overrides={'diag': {'trace_attention': False},
+                'savp': {'replay_verify': True, 'replay_recompute': True}})
+            cfg = full_cfg
+            rebuilt, full_logits = run('replay_fixed', plan, 32)
+            self.check_records(static, rebuilt)
+            # Two image blocks after the identical text prefix, compared with a
+            # separately composed native multimodal sequence.
+            def preprocess(images, **kw):
+                rows = [pixels[:16] if im is image else pixels[16:] for im in images]
+                return dict(pixel_values=torch.cat(rows), image_grid_thw=torch.tensor([[1,4,4]]*len(rows)))
+            engine.processor.image_processor.side_effect = preprocess
+            with patch('vreason.savp.engine.OnlineEntropyTracker.preview_z', return_value=3.0):
+                joint, scores = run('replay_joint', plan, 32)
+            event = joint.diag.injection_events[0]
+            self.assertEqual(event['image_spans'], [[47,51], [53,57]])
+            self.assertEqual(event['views'], ['G', 'A'])
+            ids = torch.tensor([[10]+block*2+[11]+[12]*32+block*2])
+            model.model.rope_deltas = None
+            expected = model(input_ids=ids, attention_mask=torch.ones_like(ids),
+                             image_grid_thw=torch.tensor([[1,4,4]]*4),
+                             pixel_values=pixels.repeat(2,1), use_cache=False).logits[:, -1]
+            torch.testing.assert_close(scores[32], expected, atol=1e-5, rtol=1e-5)
+            torch.testing.assert_close(full_logits[32], reference, atol=1e-5, rtol=1e-5)
             for crop, length, reason in [(plan, 31, 'think_ended'),
                                           (CropPlan(image.size, 4, 'missing_target'), 33, 'no_crop')]:
                 fallback, actual = run('replay_fixed', crop, length)

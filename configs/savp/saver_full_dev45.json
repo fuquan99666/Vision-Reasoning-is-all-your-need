@@ -1,0 +1,46 @@
+{
+  "dataset": {
+    "subset": "VStarBench"
+  },
+  "generation": {
+    "max_new_tokens": 2048,
+    "temperature": 0.0,
+    "max_pixels": 4194304,
+    "min_pixels": 65536
+  },
+  "diag": {
+    "benchmark": "vstar",
+    "data_path": "results/savp_phase15/dev45.jsonl",
+    "image_root": "data/vstar",
+    "append_mcq_instruction": false,
+    "trace_attention": false,
+    "save_spatial_maps": false,
+    "save_visual_samples": 45,
+    "seed": 0
+  },
+  "savp": {
+    "conditions": [
+      "replay_adaptive"
+    ],
+    "calib_mode": "phase1_retrieval",
+    "retrieval_dir": "results/savp_phase15/retrieval",
+    "max_slots": 1,
+    "crop_max_pixels": 524288,
+    "saliency_backend": "gdino_siglip",
+    "candidate_threshold": 0.2,
+    "box_threshold": 0.3,
+    "enable_context_reset": false,
+    "sink_mode": "none",
+    "reanchor_mode": "none",
+    "refine_attributes": true,
+    "refinement_policy": "full",
+    "evidence_gate": "combined",
+    "gate_detector_min": 0.35,
+    "gate_similarity_min": 0.08,
+    "gate_target_tokens": 4.0,
+    "gate_relation_gain": 4.0,
+    "replay_recompute": true,
+    "warmup_tokens": 32,
+    "z_trig": 2.0
+  }
+}

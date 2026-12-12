@@ -157,6 +157,7 @@ class SavpCotMethod(BaseMethod):
                             max_new_tokens=cap,
                             target_random_triggers=matched_budget,
                             crop_plan=plan,
+                            initial_candidates=item.candidates if item is not None else (),
                         )
                     except Exception as exc:  # noqa: BLE001
                         failures.append({"id": sample.id, "condition": cond_name, "error": str(exc)})

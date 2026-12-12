@@ -1,5 +1,9 @@
 # SAVER 课程报告与最小实验计划
 
+> **新增实验**　[动态重定位与控制实验](SAVER_DYNAMIC_SEARCH.md) 覆盖主动查询、语义检索和压缩全景。无图重算也能改对第 15 题，建议用第 25 题说明新证据的作用。
+
+> **执行更新**　[候选检查](SAVER_TOPK_DEV45.md)后跳过 B 分支。[动态实验记录](SAVER_REPLAY_DEV45.md)包含 E3、E4 和 E5 个案的验证方法与结果。下文保留实验前计划。
+
 **2026-12-12 · 单人、单卡、核心开发两天，第三天仅收尾 · 只用 VStar Dev45**
 
 > **建议标题**　SAVER: When Should a Vision-Language Model Look Again?  
